@@ -1,7 +1,7 @@
 // Numbers for the Spends page: month overview (budget vs spent, safe-to-spend,
 // daily trend), analytics (6-month trend, forecast, money flow, payment modes,
 // merchants, day/time pattern, recurring payments, things worth a look).
-import { UNCAT, merchantKey, type SpendData, type Txn } from "./data";
+import { UNCAT, budgetsFor, merchantKey, type SpendData, type Txn } from "./data";
 
 const DAY = 86_400_000;
 const IST = 330 * 60 * 1000;
@@ -52,8 +52,10 @@ export function buildOverview(d: SpendData, ym: string) {
   // Refunds with no category match (merchant "Refund") reduce the merchant's
   // category only when we know it; otherwise they sit in Uncategorised.
   const spent = Math.max(0, spend.reduce((s, t) => s + signed(t), 0));
-  const budgetCats = d.categories.filter((c) => c.is_spend);
+  const monthBudget = budgetsFor(d, ym);
+  const budgetCats = d.categories.filter((c) => c.is_spend).map((c) => ({ ...c, budget: monthBudget.get(c.name)?.amount ?? c.budget }));
   const budget = budgetCats.reduce((s, c) => s + c.budget, 0);
+  const customBudget = d.categories.some((c) => c.is_spend && monthBudget.get(c.name)?.custom);
 
   // Spent so far today (for safe-to-spend) and per day.
   const daily = Array.from({ length: dim }, (_, i) => ({ day: i + 1, amount: 0 }));
@@ -96,6 +98,7 @@ export function buildOverview(d: SpendData, ym: string) {
     daysLeft,
     spent: round(spent),
     budget: round(budget),
+    customBudget,
     left: round(budget - spent),
     pct: budget ? round((spent / budget) * 100) : null,
     safePerDay: round(safePerDay),

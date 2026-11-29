@@ -86,7 +86,7 @@ export default function SpendsPage() {
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button type="button" style={btn} onClick={() => setMonth(d.prevMonth)} aria-label="Previous month">‹</button>
           <button type="button" style={{ ...btn, opacity: d.nextMonth ? 1 : 0.4 }} disabled={!d.nextMonth} onClick={() => d.nextMonth && setMonth(d.nextMonth)} aria-label="Next month">›</button>
-          <button type="button" style={btnGold} onClick={() => setTab("budgets")}>Edit budgets</button>
+          <button type="button" style={btnGold} onClick={() => setTab("budgets")}>{d.monthLabel.split(" ")[0]} budget</button>
         </div>
       </header>
 
@@ -715,48 +715,104 @@ function RulesCard({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; 
 
 /* ------------------------------------------------------------------ Budgets */
 function Budgets({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; busy: boolean }) {
-  const [cats, setCats] = useState<any[]>(d.categories.map((c: any) => ({ ...c })));
-  useEffect(() => setCats(d.categories.map((c: any) => ({ ...c }))), [d.categories]);
-  const [newName, setNewName] = useState("");
-  const total = cats.filter((c) => c.is_spend).reduce((s, c) => s + (Number(c.budget) || 0), 0);
+  const mon = d.monthLabel.split(" ")[0];
+  const prevMon = (() => { const [y, m] = d.prevMonth.split("-").map(Number); return ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][m - 1]; })();
+  const spendCats = d.categories.filter((c: any) => c.is_spend);
+  const mb = useMemo(() => Object.fromEntries(d.monthBudget.map((x: any) => [x.category, x])), [d.monthBudget]);
+  const initial = () => Object.fromEntries(spendCats.map((c: any) => [c.name, String(mb[c.name]?.amount ?? c.budget)]));
+  const [vals, setVals] = useState<Record<string, string>>(initial);
+  const [alsoDefault, setAlsoDefault] = useState(false);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { setVals(initial()); setSaved(false); }, [d.month, d.monthBudget]);
   const avg3 = useMemo(() => {
-    // Average of the last three months' trend bars, per category, as a hint.
     const m = new Map<string, number>();
     for (const t of d.trend.slice(-4, -1)) for (const s of t.segs) m.set(s.name, (m.get(s.name) || 0) + s.amount / 3);
     return m;
   }, [d.trend]);
-  const upd = (i: number, k: string, v: any) => setCats(cats.map((c, j) => (j === i ? { ...c, [k]: v } : c)));
+  const spentBy = useMemo(() => Object.fromEntries(d.overview.cats.map((c: any) => [c.name, c.spent])), [d.overview.cats]);
+  const total = spendCats.reduce((s: number, c: any) => s + (Number(vals[c.name]) || 0), 0);
+  const custom = d.overview.customBudget;
+  const dirty = spendCats.some((c: any) => String(mb[c.name]?.amount ?? c.budget) !== (vals[c.name] ?? ""));
+  const save = async () => {
+    const j = await post({ action: "saveMonthBudgets", month: d.month, alsoDefault, budgets: spendCats.map((c: any) => ({ category: c.name, amount: Number(vals[c.name]) || 0 })) });
+    if (j) { setSaved(true); setAlsoDefault(false); }
+  };
   return (
     <>
-      <section style={card} aria-label="Budgets">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
-          <h2 style={h2}>Monthly budgets</h2>
-          <span style={{ fontSize: 14 }}>Total <b>{inr(total)}</b> / month</span>
+      <section style={card} aria-label={`Budget for ${d.monthLabel}`}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
+          <h2 style={h2}>Budget for {d.monthLabel}</h2>
+          <span style={chip(custom ? "var(--gold)" : "var(--text-muted)", custom ? "var(--gold-soft)" : "var(--surface-inset)")}>{custom ? "Set for this month" : "Using your defaults"}</span>
         </div>
-        <div style={{ ...muted, marginBottom: 12 }}>"Counts as spend" off = shown under money flow (investments, transfers, EMIs), never in budgets or alerts.</div>
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", minWidth: 640, borderCollapse: "collapse", fontSize: 14 }}>
-            <thead><tr style={{ color: "var(--text-muted)", fontSize: 12.5, textAlign: "left" }}><th style={th}>Colour</th><th style={th}>Category</th><th style={th}>Budget (₹)</th><th style={th}>Avg last 3 mo</th><th style={th}>Counts as spend</th><th style={th} /></tr></thead>
-            <tbody>{cats.map((c, i) => (
-              <tr key={c.id || c.name} style={{ borderTop: "1px solid var(--border)" }}>
-                <td style={td}><input type="color" aria-label={`Colour for ${c.name}`} value={c.color} onChange={(e) => upd(i, "color", e.target.value)} style={{ width: 44, height: 36, border: 0, background: "none", cursor: "pointer" }} /></td>
-                <td style={td}><input style={{ ...input, minWidth: 150 }} aria-label="Category name" value={c.name} onChange={(e) => upd(i, "name", e.target.value)} /></td>
-                <td style={td}><input style={{ ...input, width: 120 }} aria-label={`Budget for ${c.name}`} inputMode="numeric" value={c.budget} disabled={!c.is_spend} onChange={(e) => upd(i, "budget", e.target.value.replace(/[^\d]/g, ""))} /></td>
-                <td style={{ ...td, color: "var(--text-muted)" }}>{avg3.has(c.name) ? inr(avg3.get(c.name)!) : "—"}</td>
-                <td style={td}><input type="checkbox" aria-label={`${c.name} counts as spend`} checked={c.is_spend} onChange={(e) => upd(i, "is_spend", e.target.checked)} style={{ width: 20, height: 20 }} /></td>
-                <td style={td}>{c.id && !["Others"].includes(c.name) && <button type="button" style={{ ...linkBtn, color: "var(--loss)", minHeight: 44 }} onClick={() => confirm(`Delete ${c.name}? Its transactions move to Others.`) && post({ action: "deleteCategory", id: c.id })}>Delete</button>}</td>
-              </tr>
-            ))}</tbody>
-          </table>
+        <div style={{ ...muted, margin: "6px 0 12px", lineHeight: 1.5 }}>
+          Each month keeps its own budget. Use ‹ › at the top to switch month — you can set next month's before it starts. Months you don't set use the defaults.
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 14 }}>
-          <label style={{ flex: "1 1 200px" }}><span style={srOnly}>New category name</span><input style={input} placeholder="New category, e.g. Kids" value={newName} onChange={(e) => setNewName(e.target.value)} /></label>
-          <button type="button" style={btn} onClick={() => { if (newName.trim()) { setCats([...cats, { name: newName.trim(), color: "#9bb8ff", budget: 0, is_spend: true, sort: 150 }]); setNewName(""); } }}>Add category</button>
-          <button type="button" style={btnGold} disabled={busy} onClick={() => post({ action: "saveCategories", categories: cats.map((c, i) => ({ ...c, sort: (i + 1) * 10 })) })}>{busy ? "Saving…" : "Save budgets"}</button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+          <button type="button" style={btn} onClick={() => setVals(Object.fromEntries(spendCats.map((c: any) => [c.name, String(mb[c.name]?.prev ?? c.budget)])))}>Copy {prevMon}</button>
+          <button type="button" style={btn} onClick={() => setVals(Object.fromEntries(spendCats.map((c: any) => [c.name, String(Math.round((avg3.get(c.name) || 0) / 100) * 100)])))}>Use 3-month average</button>
+          {custom && <button type="button" style={btn} disabled={busy} onClick={() => confirm(`Go back to default budgets for ${d.monthLabel}?`) && post({ action: "resetMonthBudgets", month: d.month })}>Back to defaults</button>}
         </div>
+        {spendCats.map((c: any) => {
+          const v = Number(vals[c.name]) || 0;
+          const sp = spentBy[c.name] || 0;
+          return (
+            <div key={c.name} style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 0", borderTop: "1px solid var(--border)" }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 14.5, fontWeight: 600 }}><span style={dot(c.color, 8)} />{c.name}</div>
+                <div style={{ ...muted, fontSize: 12, marginTop: 3 }}>
+                  {d.isFuture ? "" : `spent ${inr(sp)} · `}default {inr(c.budget)} · {prevMon} {inr(mb[c.name]?.prev ?? c.budget)}{avg3.has(c.name) ? ` · avg ${inr(avg3.get(c.name)!)}` : ""}
+                </div>
+                {!d.isFuture && v > 0 && <div style={{ ...track, marginTop: 6, maxWidth: 260 }}><div style={bar((sp / v) * 100, toneColor(Math.round((sp / v) * 100), c.color))} /></div>}
+              </div>
+              <label style={{ flexShrink: 0 }}><span style={srOnly}>{d.monthLabel} budget for {c.name}</span>
+                <input style={{ ...input, width: 110, textAlign: "right" }} inputMode="numeric" value={vals[c.name] ?? ""} onChange={(e) => setVals({ ...vals, [c.name]: e.target.value.replace(/[^\d]/g, "") })} />
+              </label>
+            </div>
+          );
+        })}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 0", borderTop: "1px solid var(--border-strong)", fontSize: 15 }}>
+          <b>Total</b><b>{inr(total)}</b>
+        </div>
+        <label style={{ ...muted, display: "flex", alignItems: "center", gap: 8, minHeight: 40 }}>
+          <input type="checkbox" checked={alsoDefault} onChange={(e) => setAlsoDefault(e.target.checked)} style={{ width: 18, height: 18 }} /> Also make these my default for months I don't set
+        </label>
+        <button type="button" style={{ ...btnGold, width: "100%" }} disabled={busy || (!dirty && !alsoDefault && custom)} onClick={save}>
+          {busy ? "Saving…" : saved && !dirty ? `Saved for ${mon}` : `Save budget for ${d.monthLabel}`}
+        </button>
       </section>
+      <Categories d={d} post={post} busy={busy} />
       <AxioImport d={d} post={post} busy={busy} />
     </>
+  );
+}
+
+// Names, colours, whether a category counts as spend, and the default budget.
+function Categories({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; busy: boolean }) {
+  const [cats, setCats] = useState<any[]>(d.categories.map((c: any) => ({ ...c })));
+  useEffect(() => setCats(d.categories.map((c: any) => ({ ...c }))), [d.categories]);
+  const [newName, setNewName] = useState("");
+  const upd = (i: number, k: string, v: any) => setCats(cats.map((c, j) => (j === i ? { ...c, [k]: v } : c)));
+  return (
+    <section style={card} aria-label="Categories">
+      <h2 style={h2}>Categories &amp; default budgets</h2>
+      <div style={{ ...muted, margin: "6px 0 12px" }}>Defaults apply to any month without its own budget. "Counts as spend" off = shown under money flow (investments, transfers, EMIs), never in budgets or alerts.</div>
+      {cats.map((c, i) => (
+        <div key={c.id || c.name} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, padding: "10px 0", borderTop: "1px solid var(--border)" }}>
+          <input type="color" aria-label={`Colour for ${c.name}`} value={c.color} onChange={(e) => upd(i, "color", e.target.value)} style={{ width: 40, height: 40, border: 0, background: "none", cursor: "pointer", flexShrink: 0 }} />
+          <input style={{ ...input, flex: "1 1 140px", width: "auto" }} aria-label="Category name" value={c.name} onChange={(e) => upd(i, "name", e.target.value)} />
+          <input style={{ ...input, width: 100, textAlign: "right" }} aria-label={`Default budget for ${c.name}`} inputMode="numeric" value={c.budget} disabled={!c.is_spend} onChange={(e) => upd(i, "budget", e.target.value.replace(/[^\d]/g, ""))} />
+          <label style={{ ...muted, display: "flex", alignItems: "center", gap: 6, minHeight: 44 }}>
+            <input type="checkbox" checked={c.is_spend} onChange={(e) => upd(i, "is_spend", e.target.checked)} style={{ width: 18, height: 18 }} /> spend
+          </label>
+          {c.id && c.name !== "Others" && <button type="button" style={{ ...linkBtn, color: "var(--loss)", minHeight: 44 }} onClick={() => confirm(`Delete ${c.name}? Its transactions move to Others.`) && post({ action: "deleteCategory", id: c.id })}>Delete</button>}
+        </div>
+      ))}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 14 }}>
+        <label style={{ flex: "1 1 200px" }}><span style={srOnly}>New category name</span><input style={input} placeholder="New category, e.g. Kids" value={newName} onChange={(e) => setNewName(e.target.value)} /></label>
+        <button type="button" style={btn} onClick={() => { if (newName.trim()) { setCats([...cats, { name: newName.trim(), color: "#9bb8ff", budget: 0, is_spend: true, sort: 150 }]); setNewName(""); } }}>Add category</button>
+        <button type="button" style={btnGold} disabled={busy} onClick={() => post({ action: "saveCategories", categories: cats.map((c, i) => ({ ...c, sort: (i + 1) * 10 })) })}>{busy ? "Saving…" : "Save categories"}</button>
+      </div>
+    </section>
   );
 }
 

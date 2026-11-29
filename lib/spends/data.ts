@@ -98,7 +98,7 @@ const isNoonIst = (iso: string) => new Date(iso).toISOString().slice(11, 19) ===
 
 export async function loadSpendData(monthsBack = 7) {
   const since = new Date(Date.now() - (monthsBack * 31 + 5) * DAY).toISOString();
-  const [cats, rules, fixes, cc, manual, settings, ccSettings, splits] = await Promise.all([
+  const [cats, rules, fixes, cc, manual, settings, ccSettings, splits, monthBudgets] = await Promise.all([
     supabaseAdmin.from("spend_categories").select("*").order("sort").order("id"),
     supabaseAdmin.from("spend_rules").select("*").order("id"),
     supabaseAdmin.from("spend_overrides").select("*").limit(5000),
@@ -107,6 +107,7 @@ export async function loadSpendData(monthsBack = 7) {
     supabaseAdmin.from("spend_settings").select("*").eq("id", 1).maybeSingle(),
     supabaseAdmin.from("cc_settings").select("last_sync_at").eq("id", 1).maybeSingle(),
     supabaseAdmin.from("spend_splits").select("*").order("id").limit(5000),
+    supabaseAdmin.from("spend_month_budgets").select("month, category, amount").limit(5000),
   ]);
   if (cats.error) throw new Error(`spend tables missing — run sql/spends.sql in Supabase (${cats.error.message})`);
 
@@ -182,6 +183,7 @@ export async function loadSpendData(monthsBack = 7) {
 
   return {
     categories,
+    monthBudgets: (monthBudgets.data || []).map((r: any) => ({ month: r.month as string, category: r.category as string, amount: Number(r.amount) || 0 })),
     rules: ruleList,
     txns: out,
     alertRules: (settings.data?.alert_rules || {}) as Record<string, { on?: boolean; value?: number }>,
@@ -190,3 +192,13 @@ export async function loadSpendData(monthsBack = 7) {
   };
 }
 export type SpendData = Awaited<ReturnType<typeof loadSpendData>>;
+
+// The budget of each category for one month: that month's own figure when
+// you've set one, else the default on the category.
+export function budgetsFor(d: Pick<SpendData, "categories" | "monthBudgets">, ym: string) {
+  const own = new Map<string, number>();
+  for (const r of d.monthBudgets || []) if (r.month === ym) own.set(r.category, r.amount);
+  const out = new Map<string, { amount: number; custom: boolean }>();
+  for (const c of d.categories) out.set(c.name, own.has(c.name) ? { amount: own.get(c.name)!, custom: true } : { amount: c.budget, custom: false });
+  return out;
+}

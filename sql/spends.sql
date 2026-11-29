@@ -142,3 +142,15 @@ alter table spend_bills enable row level security;
 alter table spend_backfill_queue enable row level security;
 
 insert into storage.buckets (id, name, public) values ('bills', 'bills', false) on conflict (id) do nothing;
+
+-- ---- v3 (29 Nov 2026): a budget per month ----------------------------------
+-- spend_categories.budget is the default. A month with its own rows here uses
+-- those instead (a category missing from that month falls back to the default).
+create table if not exists spend_month_budgets (
+  month text not null check (month ~ '^\d{4}-\d{2}$'),
+  category text not null,
+  amount numeric not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (month, category)
+);
+alter table spend_month_budgets enable row level security;

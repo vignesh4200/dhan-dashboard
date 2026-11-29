@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { getCurrentUser } from "@/lib/session";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isTelegramConfigured } from "@/lib/telegram";
-import { loadSpendData, merchantKey, UNCAT } from "@/lib/spends/data";
+import { budgetsFor, loadSpendData, merchantKey, UNCAT } from "@/lib/spends/data";
 import { buildAnalytics, istDate, monthLabel, shiftMonth, todayIst } from "@/lib/spends/summary";
 import { effectiveRules } from "@/lib/spends/alerts";
 import { parseAxioCsv } from "@/lib/spends/import";
@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
 
   const cur = todayIst().slice(0, 7);
   const qm = req.nextUrl.searchParams.get("month");
-  const month = qm && /^\d{4}-\d{2}$/.test(qm) && qm <= cur ? qm : cur;
+  const month = qm && /^\d{4}-\d{2}$/.test(qm) && qm <= shiftMonth(cur, 1) ? qm : cur; // next month allowed, to set its budget early
   const a = buildAnalytics(d, month);
 
   const { data: dismissed } = await supabaseAdmin.from("spend_alert_log").select("dedupe_key").like("dedupe_key", "dismiss:%").limit(500);
@@ -43,11 +43,17 @@ export async function GET(req: NextRequest) {
     month,
     monthLabel: monthLabel(month),
     prevMonth: shiftMonth(month, -1),
-    nextMonth: month < cur ? shiftMonth(month, 1) : null,
+    nextMonth: month <= cur ? shiftMonth(month, 1) : null,
+    isFuture: month > cur,
     lastSyncAt: d.lastSyncAt,
     backfillPending: backfillPending || 0,
     firstEmailDate: firstEmail ? istDate(firstEmail.at) : null,
     categories: d.categories,
+    // This month's budget per category, last month's (to copy), and whether this month has its own.
+    monthBudget: d.categories.map((c) => {
+      const b = budgetsFor(d, month).get(c.name)!;
+      return { category: c.name, amount: b.amount, custom: b.custom, default: c.budget, prev: budgetsFor(d, shiftMonth(month, -1)).get(c.name)!.amount };
+    }),
     rules: d.rules,
     ...a,
     flags: a.flags.filter((f) => !gone.has(f.key)),
@@ -182,6 +188,7 @@ export async function POST(req: NextRequest) {
             await supabaseAdmin.from("spend_rules").update({ category: name }).eq("category", old.name);
             await supabaseAdmin.from("spend_overrides").update({ category: name }).eq("category", old.name);
             await supabaseAdmin.from("spend_manual").update({ category: name }).eq("category", old.name);
+            await supabaseAdmin.from("spend_month_budgets").update({ category: name }).eq("category", old.name);
           }
         }
         const q = c.id ? supabaseAdmin.from("spend_categories").update(row).eq("id", c.id) : supabaseAdmin.from("spend_categories").upsert(row, { onConflict: "name" });
@@ -190,11 +197,30 @@ export async function POST(req: NextRequest) {
       }
       return ok();
     }
+    // Budgets for one month: [{ category, amount }]. alsoDefault also makes them
+    // the default for months you haven't set.
+    case "saveMonthBudgets": {
+      if (!/^\d{4}-\d{2}$/.test(b.month || "")) return fail("month needed");
+      const rows = (Array.isArray(b.budgets) ? b.budgets : [])
+        .filter((x: any) => x?.category && x.category !== UNCAT)
+        .map((x: any) => ({ month: b.month, category: String(x.category).slice(0, 40), amount: Math.max(0, Math.round(Number(x.amount) || 0)), updated_at: new Date().toISOString() }));
+      if (!rows.length) return fail("No budgets to save");
+      const { error } = await supabaseAdmin.from("spend_month_budgets").upsert(rows, { onConflict: "month,category" });
+      if (error) return fail(error.message, 500);
+      if (b.alsoDefault) for (const r of rows) await supabaseAdmin.from("spend_categories").update({ budget: r.amount }).eq("name", r.category);
+      return ok();
+    }
+    case "resetMonthBudgets": {
+      if (!/^\d{4}-\d{2}$/.test(b.month || "")) return fail("month needed");
+      const { error } = await supabaseAdmin.from("spend_month_budgets").delete().eq("month", b.month);
+      return error ? fail(error.message, 500) : ok();
+    }
     case "deleteCategory": {
       const { data: cat } = await supabaseAdmin.from("spend_categories").select("name").eq("id", b.id).maybeSingle();
       if (!cat) return fail("Not found", 404);
       await supabaseAdmin.from("spend_rules").update({ category: "Others" }).eq("category", cat.name);
       await supabaseAdmin.from("spend_overrides").update({ category: "Others" }).eq("category", cat.name);
+      await supabaseAdmin.from("spend_month_budgets").delete().eq("category", cat.name);
       const { error } = await supabaseAdmin.from("spend_categories").delete().eq("id", b.id);
       return error ? fail(error.message, 500) : ok();
     }
