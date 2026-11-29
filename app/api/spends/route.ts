@@ -262,9 +262,13 @@ export async function POST(req: NextRequest) {
       const before = /^\d{4}-\d{2}-\d{2}$/.test(b.before || "") ? new Date(Date.parse(`${b.before}T00:00:00+05:30`)).toISOString() : null;
       let parsed;
       try { parsed = parseAxioCsv(b.csv, before); } catch (e: any) { return fail(String(e?.message || e)); }
-      if (b.preview) return ok({ preview: { count: parsed.rows.length, skippedAfter: parsed.skippedAfter, bad: parsed.bad, sample: parsed.rows.slice(0, 5) } });
+      if (b.preview) return ok({ preview: { count: parsed.rows.length, skippedAfter: parsed.skippedAfter, bad: parsed.bad, sample: parsed.rows.slice(0, 5), monthly: parsed.monthly, hasExpenseFlag: parsed.hasExpenseFlag } });
+      // A fresh statement replaces the old import, so changed rows don't double up.
+      if (b.replace) {
+        await supabaseAdmin.from("spend_manual").delete().like("external_id", "axio:%");
+      }
       for (let i = 0; i < parsed.rows.length; i += 500) {
-        const { error } = await supabaseAdmin.from("spend_manual").upsert(parsed.rows.slice(i, i + 500), { onConflict: "external_id", ignoreDuplicates: true });
+        const { error } = await supabaseAdmin.from("spend_manual").upsert(parsed.rows.slice(i, i + 500), { onConflict: "external_id" });
         if (error) return fail(error.message, 500);
       }
       return ok({ imported: parsed.rows.length, skippedAfter: parsed.skippedAfter, bad: parsed.bad });

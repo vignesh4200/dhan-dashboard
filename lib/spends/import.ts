@@ -42,7 +42,7 @@ function parseDate(s: string, time?: string): string | null {
   return new Date(Date.UTC(y, m - 1, d, hh, mm) - IST).toISOString();
 }
 
-export type ImportRow = { external_id: string; txn_at: string; amount: number; direction: "debit" | "credit"; merchant: string; category: string | null; mode: string; note: string | null };
+export type ImportRow = { external_id: string; txn_at: string; amount: number; direction: "debit" | "credit"; merchant: string; category: string | null; mode: string; note: string | null; is_expense: boolean; source_category: string | null };
 
 export function parseAxioCsv(text: string, beforeIso: string | null) {
   const rows = parseCsv(text.replace(/^﻿/, ""));
@@ -56,28 +56,51 @@ export function parseAxioCsv(text: string, beforeIso: string | null) {
   const cCat = col(/^category$/), cNote = col(/^note|remark/), cAcct = col(/^account$/);
 
   const out: ImportRow[] = [];
+  const seen = new Map<string, number>();
   let skippedAfter = 0, bad = 0;
+  const yesNo = (v: string | undefined) => (/^(yes|y|true|1)$/i.test((v || "").trim()) ? true : /^(no|n|false|0)$/i.test((v || "").trim()) ? false : null);
   for (const r of rows.slice(hi + 1)) {
     const at = parseDate(r[cDate] || "", cTime >= 0 ? r[cTime] : undefined);
     const num = (i: number) => (i >= 0 ? Number(String(r[i] || "").replace(/[^\d.]/g, "")) : NaN);
     let amount = num(cAmt);
     let dir: "debit" | "credit" = "debit";
     if (cDrcr >= 0) dir = /cr|credit|income/i.test(r[cDrcr] || "") ? "credit" : "debit";
-    if (!(amount > 0)) {
+    // Axio marks each row EXPENSE Yes/No (transfers, card-bill payments, EMIs,
+    // investments are "No"). Its own totals count only "Yes" — so do we.
+    const expFlag = cExp >= 0 ? yesNo(r[cExp]) : null;
+    const incFlag = cInc >= 0 ? yesNo(r[cInc]) : null;
+    if (!(amount > 0) && expFlag === null && incFlag === null) {
       const e = num(cExp), i = num(cInc);
       if (e > 0) { amount = e; dir = "debit"; } else if (i > 0) { amount = i; dir = "credit"; }
-    } else if (cDrcr < 0 && cInc >= 0 && num(cInc) > 0 && !(num(cExp) > 0)) dir = "credit";
+    } else if (cDrcr < 0 && incFlag === true && expFlag !== true) dir = "credit";
+    else if (cDrcr < 0 && cInc >= 0 && expFlag === null && num(cInc) > 0 && !(num(cExp) > 0)) dir = "credit";
     if (!at || !(amount > 0)) { bad++; continue; }
     if (beforeIso && at >= beforeIso) { skippedAfter++; continue; }
     const merchant = (r[cPlace] || "").trim() || "Axio entry";
     const axCat = (cCat >= 0 ? r[cCat] : "").trim();
     const category = axCat ? (CAT_MAP.find(([re]) => re.test(axCat))?.[1] || null) : null;
-    const id = createHash("sha1").update(`${at}|${amount}|${merchant}|${dir}`).digest("hex").slice(0, 20);
+    // Same time, amount and place twice is two payments: number repeats (stable across re-imports of the file).
+    const base = `${at}|${amount}|${merchant}|${dir}`;
+    const nth = (seen.get(base) || 0) + 1;
+    seen.set(base, nth);
+    const id = createHash("sha1").update(nth > 1 ? `${base}|${nth}` : base).digest("hex").slice(0, 20);
     out.push({
       external_id: `axio:${id}`, txn_at: at, amount, direction: dir, merchant, category,
       mode: cAcct >= 0 && r[cAcct] ? `Axio · ${r[cAcct].trim().slice(0, 24)}` : "Axio",
       note: [axCat && !category ? `Axio: ${axCat}` : "", cNote >= 0 ? (r[cNote] || "").trim() : ""].filter(Boolean).join(" · ") || null,
+      is_expense: dir === "debit" ? expFlag !== false : false,
+      source_category: axCat || null,
     });
   }
-  return { rows: out, skippedAfter, bad };
+  // Per-month totals, to check against the Axio app before importing.
+  const months = new Map<string, { expense: number; nonExpense: number; n: number }>();
+  for (const r of out) {
+    if (r.direction !== "debit") continue;
+    const m = new Date(+new Date(r.txn_at) + IST).toISOString().slice(0, 7);
+    const e = months.get(m) || { expense: 0, nonExpense: 0, n: 0 };
+    if (r.is_expense) { e.expense += r.amount; e.n++; } else e.nonExpense += r.amount;
+    months.set(m, e);
+  }
+  const monthly = [...months].sort((a, b) => b[0].localeCompare(a[0])).map(([month, e]) => ({ month, expense: Math.round(e.expense), nonExpense: Math.round(e.nonExpense), n: e.n }));
+  return { rows: out, skippedAfter, bad, monthly, hasExpenseFlag: cExp >= 0 };
 }

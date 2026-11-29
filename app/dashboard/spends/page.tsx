@@ -18,6 +18,7 @@ const ago = (iso: string | null) => {
   return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
 };
 const UNCAT = "Uncategorised";
+const monthName = (ym: string) => new Date(ym + "-15T00:00:00Z").toLocaleDateString("en-IN", { month: "short", year: "numeric" });
 
 const card: React.CSSProperties = { background: "var(--card-grad)", border: "1px solid var(--border)", borderRadius: 16, padding: 22, boxShadow: "var(--card-shadow)", minWidth: 0 };
 const raised: React.CSSProperties = { ...card, background: "var(--surface-raised)", borderColor: "var(--border-strong)" };
@@ -844,10 +845,13 @@ function AxioImport({ d, post, busy }: { d: any; post: (b: any) => Promise<any>;
         <Field label="Axio CSV file"><input type="file" accept=".csv,text/csv" style={{ ...input, paddingTop: 10 }} onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; setName(f.name); setCsv(await f.text()); setPreview(null); setDone(null); }} /></Field>
         <Field label="Import rows dated before"><input type="date" style={input} value={before} onChange={(e) => setBefore(e.target.value)} /></Field>
         <button type="button" style={btn} disabled={!csv || busy} onClick={async () => { const j = await post({ action: "importAxio", csv, before, preview: true }); if (j) setPreview(j.preview); }}>Check file</button>
-        <button type="button" style={btnGold} disabled={!preview || busy} onClick={async () => { const j = await post({ action: "importAxio", csv, before }); if (j) { setDone(j); setPreview(null); } }}>Import</button>
+        <button type="button" style={btnGold} disabled={!preview || busy} onClick={async () => { const j = await post({ action: "importAxio", csv, before, replace: true }); if (j) { setDone(j); setPreview(null); } }}>{d.axio ? "Replace Axio history" : "Import"}</button>
       </div>
       {preview && <div style={{ marginTop: 14, fontSize: 13.5 }}>
         <b>{name}</b>: {preview.count} rows to import · {preview.skippedAfter} on/after {before || "—"} skipped · {preview.bad} unreadable
+        {!preview.hasExpenseFlag && <div style={{ color: "var(--loss)", marginTop: 6 }}>This file has no EXPENSE column — every debit will count as a spend.</div>}
+        <div style={{ marginTop: 10, ...muted }}>Spends per month as Axio counts them — check these against the Axio app:</div>
+        {preview.monthly.map((m: any) => <Line key={m.month} l={monthName(m.month)} v={`${inr(m.expense)}${m.nonExpense ? ` (+${inr(m.nonExpense)} not expenses)` : ""}`} />)}
         {preview.sample.map((r: any) => <div key={r.external_id} style={{ ...muted, marginTop: 4 }}>{fmtDay(r.txn_at)} · {r.merchant} · {r.direction === "credit" ? "+" : ""}{inr(r.amount)} · {r.category || "auto"}</div>)}
       </div>}
       {done && <div style={{ marginTop: 14, color: "var(--gain)", fontWeight: 600, fontSize: 14 }}>Imported {done.imported} rows from Axio.</div>}

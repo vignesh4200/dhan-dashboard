@@ -157,3 +157,7 @@ alter table spend_month_budgets enable row level security;
 
 -- ---- v4: bank emails count in Spends from this date (earlier history = Axio import)
 alter table spend_settings add column if not exists email_from date;
+
+-- ---- v5: keep Axio's own "counts as expense" flag and category name
+alter table spend_manual add column if not exists is_expense boolean not null default true;
+alter table spend_manual add column if not exists source_category text;

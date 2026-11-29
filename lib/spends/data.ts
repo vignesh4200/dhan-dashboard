@@ -150,7 +150,9 @@ export async function loadSpendData(monthsBack = 7) {
       key, at: m.txn_at, timeKnown: !String(m.external_id).startsWith("axio:") || !isNoonIst(m.txn_at),
       amount: Math.abs(Number(m.amount)), dir: m.direction === "credit" ? "in" : "out", merchant, ...r,
       mode: m.mode || "Cash", source: String(m.external_id).startsWith("axio:") ? "axio" : "manual",
-      excluded: !!f?.excluded, note: f?.note || m.note || null, isCardBill: false,
+      // Rows Axio itself doesn't count as an expense start excluded; "Include" overrides.
+      excluded: f ? !!f.excluded : m.is_expense === false,
+      note: f?.note || (m.is_expense === false ? "not an expense in Axio" : null) || m.note || null, isCardBill: false,
       // A credit typed in or imported counts as a refund only when you put it in a spend category.
       isRefund: m.direction === "credit" && !!(f?.category || m.category),
       // Axio history isn't "new" — it never waits in the confirm list.
