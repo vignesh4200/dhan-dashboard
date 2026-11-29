@@ -410,5 +410,24 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ranAt: new Date().toISOString(), istHour, runDailyBlock, totalPortfolio, dividendAutoLogResults, results });
+  // Spends & Credit depend on the Gmail Apps Script. If it stops running, its
+  // own alerts stop too — so this independent cron warns, once a day.
+  let gmailSyncWarning: string | null = null;
+  try {
+    const { data: s } = await supabaseAdmin.from("cc_settings").select("last_sync_at").eq("id", 1).maybeSingle();
+    const last = s?.last_sync_at ? +new Date(s.last_sync_at) : 0;
+    if (last && Date.now() - last > 6 * 3600_000 && istHour >= 9 && istHour < 22) {
+      const key = `gmailsync:${todayIst}`;
+      const { data: seen } = await supabaseAdmin.from("spend_alert_log").select("dedupe_key").eq("dedupe_key", key).maybeSingle();
+      if (!seen) {
+        const hrs = Math.round((Date.now() - last) / 3600_000);
+        const text = `🟠 <b>Gmail sync hasn't run for ${hrs} h</b>\nSpends and Credit aren't getting new bank emails. Open script.google.com → your Dhan sync project → check the 15-minute trigger.`;
+        for (const u of users || []) if ((u as any).telegram_chat_id) await sendTelegramMessage({ chatId: (u as any).telegram_chat_id, text }).catch(() => {});
+        await supabaseAdmin.from("spend_alert_log").insert({ dedupe_key: key, title: "Gmail sync stopped", body: `${hrs} h since last run`, level: "warn" });
+        gmailSyncWarning = `${hrs}h`;
+      }
+    }
+  } catch { /* spend tables not created yet */ }
+
+  return NextResponse.json({ ranAt: new Date().toISOString(), istHour, runDailyBlock, totalPortfolio, dividendAutoLogResults, results, gmailSyncWarning });
 }

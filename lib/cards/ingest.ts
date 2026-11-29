@@ -42,10 +42,17 @@ export async function ingestMessage(m: IncomingMessage): Promise<IngestResult> {
   if (!p) return { id: m.id, status: "skipped", detail: "format not recognised" };
 
   if (p.cardLast4) await ensureCard(p.cardLast4);
+  // Account alerts (UPI / debit card) only print the date, so the parser
+  // stores noon. HDFC emails these within seconds, so when the email arrived
+  // the same IST day, its time is the payment's time (Spends uses it for the
+  // day/time pattern and duplicate checks).
+  let txnAt = p.txnAt;
+  const istDay = (iso: string) => new Date(+new Date(iso) + 330 * 60 * 1000).toISOString().slice(0, 10);
+  if (/T06:30:00(\.000)?Z$/.test(txnAt) && m.date && istDay(txnAt) === istDay(m.date)) txnAt = new Date(m.date).toISOString();
   const row = {
     external_id: m.id,
     card_last4: p.cardLast4,
-    txn_at: p.txnAt,
+    txn_at: txnAt,
     amount: p.amount,
     merchant: p.merchant,
     kind: p.kind,

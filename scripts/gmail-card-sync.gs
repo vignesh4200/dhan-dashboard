@@ -6,7 +6,8 @@
  *      (loan-against-MF dues) and Groww (loan EMI reminders),
  *   2. posts them to the dashboard's /api/cards/ingest (statement PDFs included,
  *      the dashboard unlocks them with the password you saved on the page),
- *   3. asks /api/cards/reminders for any due-date reminders,
+ *   3. asks /api/cards/reminders for any due-date reminders, and
+ *      /api/spends/alerts for Spends & Budgets alerts,
  *   4. emails you every alert/reminder that comes back.
  * Nothing else ever reads your mailbox.
  *
@@ -17,6 +18,10 @@
  *        INGEST_SECRET = <CARD_INGEST_SECRET from Vercel>
  *   3. Pick "setup" in the function dropdown → Run → allow access.
  *      It back-fills the last 200 days, then installs the 15-minute trigger.
+ *   4. (Spends page, once) pick "backfillSpends" → Run. The first back-fill
+ *      skips everyday UPI/account alerts to stay inside the 6-minute limit;
+ *      this fetches them month by month. If it stops at the time limit, just
+ *      run it again — it carries on where it left off and says "Done" at the end.
  */
 
 // HDFC card/account alerts and statements, plus lenders that only announce
@@ -81,6 +86,10 @@ function sync_(backfill) {
 
     var rem = fetchJson_(c.url + '/api/cards/reminders?secret=' + encodeURIComponent(c.secret));
     sendAll_(rem && rem.emails);
+
+    // Spends & Budgets alerts (budget levels, large / duplicate spends, digest…).
+    var sp = fetchJson_(c.url + '/api/spends/alerts?secret=' + encodeURIComponent(c.secret));
+    sendAll_(sp && sp.emails, 'Dhan Vault · Spends');
   } finally {
     lock.releaseLock();
   }
@@ -120,8 +129,42 @@ function fetchJson_(url) {
   return JSON.parse(res.getContentText());
 }
 
-function sendAll_(emails) {
+function sendAll_(emails, name) {
   if (!emails || !emails.length) return;
   var me = Session.getEffectiveUser().getEmail();
-  emails.forEach(function (e) { GmailApp.sendEmail(me, e.subject, e.text, { htmlBody: e.html, name: 'Dhan Vault · Cards' }); });
+  emails.forEach(function (e) { GmailApp.sendEmail(me, e.subject, e.text, { htmlBody: e.html, name: name || 'Dhan Vault · Cards' }); });
+}
+
+// One-off: HDFC account alerts (UPI, debit card, ATM) for the last 200 days,
+// a 10-day window at a time, resumable. Duplicates are ignored by the dashboard.
+function backfillSpends() {
+  var c = cfg_();
+  var p = props_();
+  var now = Math.floor(Date.now() / 1000);
+  var from = Number(p.getProperty('SPENDS_BACKFILL_FROM') || (now - 200 * 86400));
+  var t0 = Date.now();
+  while (from < now) {
+    if (Date.now() - t0 > 4.5 * 60 * 1000) { Logger.log('Time limit — run backfillSpends again to continue from ' + new Date(from * 1000)); return; }
+    var to = Math.min(now, from + 10 * 86400);
+    var q = 'from:alerts@hdfcbank.bank.in after:' + from + ' before:' + to;
+    var start = 0, batch = [];
+    while (true) {
+      var threads = GmailApp.search(q, start, 100);
+      if (!threads.length) break;
+      threads.forEach(function (th) {
+        th.getMessages().forEach(function (m) {
+          var ts = m.getDate().getTime() / 1000;
+          if (ts < from || ts >= to) return;
+          batch.push(toPayload_(m));
+          if (batch.length >= 40) { post_(c, batch, true); batch = []; }
+        });
+      });
+      if (threads.length < 100) break;
+      start += 100;
+    }
+    if (batch.length) post_(c, batch, true);
+    from = to;
+    p.setProperty('SPENDS_BACKFILL_FROM', String(from));
+  }
+  Logger.log('Done. Spends back-fill complete.');
 }
