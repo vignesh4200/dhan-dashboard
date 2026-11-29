@@ -47,7 +47,12 @@ export async function GET(req: NextRequest) {
     isFuture: month > cur,
     lastSyncAt: d.lastSyncAt,
     backfillPending: backfillPending || 0,
-    firstEmailDate: firstEmail ? istDate(firstEmail.at) : null,
+    firstEmailDate: d.emailFrom || (firstEmail ? istDate(firstEmail.at) : null),
+    emailFrom: d.emailFrom,
+    axio: (() => {
+      const ax = d.txns.filter((t) => t.source === "axio");
+      return ax.length ? { count: ax.length, from: istDate(ax[ax.length - 1].at), to: istDate(ax[0].at) } : null;
+    })(),
     categories: d.categories,
     // This month's budget per category, last month's (to copy), and whether this month has its own.
     monthBudget: d.categories.map((c) => {
@@ -237,6 +242,20 @@ export async function POST(req: NextRequest) {
       if (!b.key) return fail("key needed");
       const { error } = await supabaseAdmin.from("spend_alert_log").upsert({ dedupe_key: `dismiss:${b.key}`, level: "dismiss" }, { onConflict: "dedupe_key" });
       return error ? fail(error.message, 500) : ok();
+    }
+    // From which date bank emails count in Spends (null = all).
+    case "setEmailFrom": {
+      const v = b.date && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? b.date : null;
+      const { error } = await supabaseAdmin.from("spend_settings").update({ email_from: v }).eq("id", 1);
+      return error ? fail(error.message, 500) : ok();
+    }
+    // Remove everything imported from Axio (to re-import a fresh statement).
+    case "clearAxio": {
+      const { error } = await supabaseAdmin.from("spend_manual").delete().like("external_id", "axio:%");
+      if (error) return fail(error.message, 500);
+      await supabaseAdmin.from("spend_overrides").delete().like("txn_key", "m:axio:%");
+      await supabaseAdmin.from("spend_splits").delete().like("txn_key", "m:axio:%");
+      return ok();
     }
     case "importAxio": {
       if (typeof b.csv !== "string" || b.csv.length > 6_000_000) return fail("Attach the CSV exported from Axio (under 6 MB)");

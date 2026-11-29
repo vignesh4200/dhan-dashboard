@@ -819,15 +819,27 @@ function Categories({ d, post, busy }: { d: any; post: (b: any) => Promise<any>;
 function AxioImport({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; busy: boolean }) {
   const [csv, setCsv] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [before, setBefore] = useState<string>(d.firstEmailDate || "");
+  const [before, setBefore] = useState<string>(d.emailFrom || d.firstEmailDate || "");
+  const [emailFrom, setEmailFrom] = useState<string>(d.emailFrom || "");
   const [preview, setPreview] = useState<any>(null);
   const [done, setDone] = useState<any>(null);
+  useEffect(() => { setEmailFrom(d.emailFrom || ""); setBefore(d.emailFrom || d.firstEmailDate || ""); }, [d.emailFrom]);
   return (
-    <section style={card} aria-label="Import from Axio">
-      <h2 style={h2}>Import history from Axio</h2>
-      <div style={{ ...muted, fontSize: 13.5, margin: "6px 0 14px", lineHeight: 1.5 }}>
-        In Axio: Profile → Export / Download transactions → CSV. Only rows before the date below are imported, so they don't double up with what the bank emails already have here. Importing twice is safe.
+    <section style={card} aria-label="History and Axio import">
+      <h2 style={h2}>History</h2>
+      <div style={{ ...muted, fontSize: 13.5, margin: "6px 0 12px", lineHeight: 1.5 }}>
+        Bank emails count from the date below. Everything before it comes from your Axio statement, so nothing is counted twice. (Older bank emails stay on the Credit page.)
       </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "end" }}>
+        <Field label="Bank emails count from"><input type="date" style={input} value={emailFrom} onChange={(e) => setEmailFrom(e.target.value)} /></Field>
+        <button type="button" style={btn} disabled={busy || emailFrom === (d.emailFrom || "")} onClick={() => post({ action: "setEmailFrom", date: emailFrom || null })}>Save date</button>
+      </div>
+      <div style={{ marginTop: 14, padding: "12px 0", borderTop: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <div style={{ fontSize: 13.5 }}>{d.axio ? <>Axio history: <b>{d.axio.count}</b> transactions, {fmtDay(d.axio.from + "T06:30:00Z")} – {fmtDay(d.axio.to + "T06:30:00Z")}</> : "No Axio history imported yet."}</div>
+        {d.axio && <button type="button" style={{ ...btn, color: "var(--loss)" }} disabled={busy} onClick={() => confirm("Delete all imported Axio history? Your bank-email transactions are not touched.") && post({ action: "clearAxio" })}>Delete Axio history</button>}
+      </div>
+      <h3 style={{ margin: "8px 0 6px", fontSize: 15 }}>Import an Axio statement</h3>
+      <div style={{ ...muted, fontSize: 13, marginBottom: 10, lineHeight: 1.5 }}>In Axio: Profile → Export / Download transactions → CSV. Rows already imported are skipped, so importing the same file twice is safe.</div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "end" }}>
         <Field label="Axio CSV file"><input type="file" accept=".csv,text/csv" style={{ ...input, paddingTop: 10 }} onChange={async (e) => { const f = e.target.files?.[0]; if (!f) return; setName(f.name); setCsv(await f.text()); setPreview(null); setDone(null); }} /></Field>
         <Field label="Import rows dated before"><input type="date" style={input} value={before} onChange={(e) => setBefore(e.target.value)} /></Field>

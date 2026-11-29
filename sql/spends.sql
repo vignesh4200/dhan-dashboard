@@ -154,3 +154,6 @@ create table if not exists spend_month_budgets (
   primary key (month, category)
 );
 alter table spend_month_budgets enable row level security;
+
+-- ---- v4: bank emails count in Spends from this date (earlier history = Axio import)
+alter table spend_settings add column if not exists email_from date;

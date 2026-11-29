@@ -115,8 +115,14 @@ export async function loadSpendData(monthsBack = 7) {
   const ruleList: Rule[] = rules.data || [];
   const fixBy = new Map<string, any>((fixes.data || []).map((f: any) => [f.txn_key, f]));
 
+  // Bank emails count from this date; anything earlier comes from the Axio import.
+  // (They stay in cc_transactions for the Credit page.)
+  const emailFrom: string | null = settings.data?.email_from || null;
+  const istDay = (iso: string) => new Date(+new Date(iso) + IST_MS).toISOString().slice(0, 10);
+
   const txns: Txn[] = [];
   for (const t of cc.data || []) {
+    if (emailFrom && istDay(t.txn_at) < emailFrom) continue;
     const out = ["purchase", "cash", "mandate_paid", "bank_debit"].includes(t.kind);
     const isIn = ["refund", "bank_credit"].includes(t.kind);
     const isCardBill = t.kind === "payment";
@@ -147,7 +153,8 @@ export async function loadSpendData(monthsBack = 7) {
       excluded: !!f?.excluded, note: f?.note || m.note || null, isCardBill: false,
       // A credit typed in or imported counts as a refund only when you put it in a spend category.
       isRefund: m.direction === "credit" && !!(f?.category || m.category),
-      ...confirmFields(r, m.direction === "credit"), parentKey: null, split: null, total: Math.abs(Number(m.amount)), dateChanged: false,
+      // Axio history isn't "new" — it never waits in the confirm list.
+      ...(String(m.external_id).startsWith("axio:") ? { needsConfirm: false, suggested: r.catSource === "auto" ? r.category : null } : confirmFields(r, m.direction === "credit")), parentKey: null, split: null, total: Math.abs(Number(m.amount)), dateChanged: false,
     });
   }
   // Date fixes: keep the time of day, move the day.
@@ -188,6 +195,7 @@ export async function loadSpendData(monthsBack = 7) {
     txns: out,
     alertRules: (settings.data?.alert_rules || {}) as Record<string, { on?: boolean; value?: number }>,
     emailAlerts: settings.data?.email_alerts ?? true,
+    emailFrom,
     lastSyncAt: ccSettings.data?.last_sync_at || null,
   };
 }

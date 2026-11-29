@@ -23,6 +23,7 @@ const CAT_MAP: [RegExp, string][] = [
   [/invest/i, "Investments"],
   [/transfer|self/i, "Transfers"],
   [/cash|atm/i, "Cash"],
+  [/^other|personal|shifting|charity|donation|learning|education|gift/i, "Others"],
 ];
 
 function parseDate(s: string, time?: string): string | null {
