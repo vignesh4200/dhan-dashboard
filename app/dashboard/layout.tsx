@@ -13,6 +13,7 @@ const ICONS: Record<string, string> = {
   "/dashboard/gold": '<path d="M5 18h14l-2-6H7z"/><path d="M8 12l1.5-5h5L16 12"/>',
   "/dashboard/dividends": '<path d="M12 3v18M17 7H9.5a3 3 0 0 0 0 6h5a3 3 0 0 1 0 6H6"/>',
   "/dashboard/cards": '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18M7 15h4"/>',
+  "/dashboard/networth": '<path d="M3 21h18"/><path d="M5 21V10l7-5 7 5v11"/><path d="M9 21v-6h6v6"/>',
   "/dashboard/spends": '<path d="M4 7h16v12H4z"/><path d="M4 7l2-3h12l2 3"/><path d="M9 12h6M9 15h4"/>',
   "/dashboard/signals": '<path d="M3 12h4l3 7 4-14 3 7h4"/>',
   "/dashboard/analyst-desk": '<path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/>',
@@ -49,6 +50,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const navItems = [
     { href: "/dashboard", label: "Dashboard" },
+    { href: "/dashboard/networth", label: "Net worth" },
     { href: "/dashboard/holdings", label: "Holdings" },
     { href: "/dashboard/mutual-funds", label: "Mutual Funds" },
     { href: "/dashboard/gold", label: "Gold" },

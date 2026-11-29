@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { snapshotToday } from "@/lib/networth/engine";
 
 // Run this every 15-30 min. Reads the latest already-computed totals from
 // each asset type (doesn't re-fetch live prices itself — that's the job of
@@ -48,9 +49,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ranAt: new Date().toISOString(), ok: false, error: error.message });
   }
 
+  // Net worth: keep today's snapshot current (never fails this cron).
+  let netWorth: number | null = null;
+  try { netWorth = Math.round((await snapshotToday()).net); } catch { /* net worth tables not set up */ }
+
   return NextResponse.json({
     ranAt: new Date().toISOString(),
     ok: true,
+    netWorth,
     stocksCurrent: latestStockSnap?.total_current ?? 0,
     mfCurrent,
     goldCurrent,
