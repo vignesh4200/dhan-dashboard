@@ -19,6 +19,7 @@ export const RULES: RuleDef[] = [
   { id: "budget100", group: "budget", name: "Category over budget", desc: "When a category crosses 100%", on: true },
   { id: "forecast", group: "budget", name: "Month on track to go over", desc: "When the projected month-end crosses your total budget (checked once a day)", on: true },
   { id: "dailySafe", group: "budget", name: "Today over safe-to-spend", desc: "Today's spends go over your per-day safe limit", on: true },
+  { id: "askNew", group: "unusual", name: "Confirm the category of new spends", desc: "Every payment to a merchant without a confirmed category — tap the link to confirm", on: true, instant: true },
   { id: "bigTxn", group: "unusual", name: "Large spend", desc: "Any single payment at or above this amount", on: true, value: 2000, unit: "₹", instant: true },
   { id: "unusual", group: "unusual", name: "Unusual for this merchant", desc: "Bill is this many times your usual at that merchant", on: true, value: 3, unit: "×", instant: true },
   { id: "duplicate", group: "unusual", name: "Possible duplicate charge", desc: "Same merchant and amount within 10 minutes", on: true, instant: true },
@@ -34,7 +35,7 @@ export function effectiveRules(saved: Record<string, { on?: boolean; value?: num
   return RULES.map((r) => ({ ...r, on: saved[r.id]?.on ?? r.on, value: saved[r.id]?.value ?? r.value }));
 }
 
-type Out = { key: string; level: "urgent" | "warn" | "info"; title: string; body: string; instant: boolean };
+type Out = { key: string; level: "urgent" | "warn" | "info"; title: string; body: string; instant: boolean; ask?: boolean };
 
 export function computeSpendAlerts(d: SpendData, nowMs = Date.now()): Out[] {
   const R = Object.fromEntries(effectiveRules(d.alertRules).map((r) => [r.id, r]));
@@ -72,6 +73,12 @@ export function computeSpendAlerts(d: SpendData, nowMs = Date.now()): Out[] {
     if (f.kind === "unusual" && R.unusual.on) out.push({ key: f.key, level: "warn", instant: true, title: f.title, body: f.sub });
     if (f.kind === "duplicate" && R.duplicate.on) out.push({ key: f.key, level: "urgent", instant: true, title: f.title, body: `${f.sub}. If you paid once, raise it with the bank or merchant.` });
     if (f.kind === "new" && R.newMerchant.on) out.push({ key: f.key, level: "info", instant: false, title: f.title, body: f.sub });
+  }
+
+  // Ask for a category on anything not yet confirmed (merged into one message when sent).
+  if (R.askNew.on) for (const t of d.txns) {
+    if (t.dir !== "out" || t.excluded || !t.needsConfirm || +new Date(t.at) < nowMs - 2 * DAY) continue;
+    out.push({ key: `ask:${t.key}`, level: "info", instant: true, ask: true, title: `${t.merchant} ${inr(t.amount)}`, body: t.suggested ? `looks like ${t.suggested}` : "no guess — please pick" });
   }
 
   // Recurring payments due soon, and price rises.
@@ -127,16 +134,25 @@ export async function runSpendAlerts(appUrl: string, opts: { dryRun?: boolean } 
   const fresh = due.filter((a) => !seen.has(a.key));
   if (!fresh.length || opts.dryRun) return { sent: fresh, emails: [] as any[] };
 
-  await supabaseAdmin.from("spend_alert_log").upsert(fresh.map((a) => ({ dedupe_key: a.key, title: a.title, body: a.body, level: a.level })), { onConflict: "dedupe_key" });
+  await supabaseAdmin.from("spend_alert_log").upsert(fresh.map((a) => ({ dedupe_key: a.key, title: a.ask ? `Confirm category: ${a.title}` : a.title, body: a.body, level: a.level })), { onConflict: "dedupe_key" });
+
+  // "Confirm the category" asks go out as one message with a link to the review list.
+  const asks = fresh.filter((a) => a.ask);
+  const sendList: Out[] = fresh.filter((a) => !a.ask);
+  if (asks.length) sendList.push({
+    key: "ask", level: "info", instant: true,
+    title: asks.length === 1 ? `New spend: ${asks[0].title} — which category?` : `${asks.length} new spends need a category`,
+    body: asks.slice(0, 12).map((a) => `• ${a.title} (${a.body})`).join("\n") + (asks.length > 12 ? `\n…and ${asks.length - 12} more` : "") + `\nConfirm: ${appUrl}/dashboard/spends?tab=transactions&review=1`,
+  });
 
   const icon = (a: Out) => (a.level === "urgent" ? "🔴" : a.level === "warn" ? "🟠" : "🔵");
   if (isTelegramConfigured()) {
     const { data: users } = await supabaseAdmin.from("users").select("telegram_chat_id").not("telegram_chat_id", "is", null);
-    for (const u of users || []) for (const a of fresh) {
+    for (const u of users || []) for (const a of sendList) {
       try { await sendTelegramMessage({ chatId: u.telegram_chat_id, text: `${icon(a)} <b>${esc(a.title)}</b>\n${esc(a.body)}\n<i>Dhan · Spends</i>` }); } catch { /* email still goes */ }
     }
   }
-  const emails = !d.emailAlerts ? [] : fresh.map((a) => ({
+  const emails = !d.emailAlerts ? [] : sendList.map((a) => ({
     subject: `${icon(a)} ${a.title}`,
     text: `${a.body}\n\nOpen: ${appUrl}/dashboard/spends`,
     html:

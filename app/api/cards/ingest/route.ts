@@ -35,6 +35,9 @@ export async function POST(req: NextRequest) {
     catch (e: any) { results.push({ id: m?.id, status: "error", detail: String(e?.message || e) }); }
   }
   await supabaseAdmin.from("cc_settings").update({ last_sync_at: new Date().toISOString() }).eq("id", 1);
+  // Spends back-fill: queued emails count as fetched once posted, whatever the parse result.
+  const ids = messages.map((m) => m?.id).filter(Boolean);
+  if (ids.length) await supabaseAdmin.from("spend_backfill_queue").update({ done: true }).in("message_id", ids);
 
   // Immediate alerts only (short payment, cash withdrawal). Date-based
   // reminders go out via /api/cards/reminders during the day.
@@ -54,7 +57,16 @@ export async function GET(req: NextRequest) {
     await supabaseAdmin.from("cc_settings").update({ last_sync_at: new Date().toISOString() }).eq("id", 1);
     const since = new Date(Date.now() - 200 * 86_400_000).toISOString();
     const { data } = await supabaseAdmin.from("cc_statements").select("external_id").eq("parsed_ok", false).gte("created_at", since).not("external_id", "like", "manual:%").limit(20);
-    return NextResponse.json({ ids: (data || []).map((r: any) => r.external_id) });
+    // Older HDFC alert emails queued for the Spends page ride along here, so the
+    // script fetches them without any change on its side. 60 per run keeps it
+    // well inside Apps Script's 6-minute limit; ids not posted within an hour
+    // are offered again.
+    const stale = new Date(Date.now() - 3600_000).toISOString();
+    const { data: q } = await supabaseAdmin.from("spend_backfill_queue").select("message_id")
+      .eq("done", false).or(`sent_at.is.null,sent_at.lt.${stale}`).order("queued_at").limit(60);
+    const queued = (q || []).map((r: any) => r.message_id);
+    if (queued.length) await supabaseAdmin.from("spend_backfill_queue").update({ sent_at: new Date().toISOString() }).in("message_id", queued);
+    return NextResponse.json({ ids: [...(data || []).map((r: any) => r.external_id), ...queued] });
   }
   return NextResponse.json({ ok: true });
 }

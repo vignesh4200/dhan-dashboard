@@ -107,7 +107,7 @@ export function buildOverview(d: SpendData, ym: string) {
     daily: daily.map((x) => ({ ...x, amount: round(x.amount) })),
     cats,
     overCats: cats.filter((c) => c.budget > 0 && c.spent > c.budget).map((c) => c.name),
-    uncategorised: rows.filter((t) => !t.excluded && t.category === UNCAT && t.dir === "out").length,
+    uncategorised: rows.filter((t) => !t.excluded && t.dir === "out" && t.needsConfirm).length,
   };
 }
 

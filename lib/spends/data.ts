@@ -26,6 +26,12 @@ export type Txn = {
   note: string | null;
   isCardBill: boolean;      // card bill paid from the bank (never a spend)
   isRefund: boolean;        // money back from a merchant: reduces spends. Other credits are income.
+  needsConfirm: boolean;    // category is only a guess (new merchant / no rule yet) — you're asked to confirm
+  suggested: string | null; // the guess, when there is one
+  parentKey: string | null; // set on the parts of a split payment
+  split: { id: number; category: string; amount: number; note: string | null; source: string }[] | null; // on the parent
+  total: number;            // the full payment, for split parts and parents
+  dateChanged: boolean;
 };
 
 // Built-in keywords, checked in order. Names must match spend_categories.
@@ -65,6 +71,18 @@ export function resolveCategory(merchant: string, rules: Rule[], fix: string | n
   return { category: UNCAT, catSource: "none" as const };
 }
 
+const IST_MS = 330 * 60 * 1000;
+
+// "Always ask": a category counts as settled only when you set it (on the
+// payment, or as a rule for the merchant). Keyword guesses are suggestions.
+function confirmFields(r: { category: string; catSource: string }, moneyIn: boolean) {
+  const settled = r.catSource === "fix" || r.catSource === "rule";
+  return {
+    needsConfirm: !settled && !moneyIn,
+    suggested: r.catSource === "auto" ? r.category : null,
+  };
+}
+
 function modeOf(t: any): string {
   if (t.card_last4) return `Credit card ••${t.card_last4}`;
   if (/atm/i.test(t.merchant || "")) return "ATM";
@@ -80,7 +98,7 @@ const isNoonIst = (iso: string) => new Date(iso).toISOString().slice(11, 19) ===
 
 export async function loadSpendData(monthsBack = 7) {
   const since = new Date(Date.now() - (monthsBack * 31 + 5) * DAY).toISOString();
-  const [cats, rules, fixes, cc, manual, settings, ccSettings] = await Promise.all([
+  const [cats, rules, fixes, cc, manual, settings, ccSettings, splits] = await Promise.all([
     supabaseAdmin.from("spend_categories").select("*").order("sort").order("id"),
     supabaseAdmin.from("spend_rules").select("*").order("id"),
     supabaseAdmin.from("spend_overrides").select("*").limit(5000),
@@ -88,6 +106,7 @@ export async function loadSpendData(monthsBack = 7) {
     supabaseAdmin.from("spend_manual").select("*").gte("txn_at", since).order("txn_at", { ascending: false }).limit(6000),
     supabaseAdmin.from("spend_settings").select("*").eq("id", 1).maybeSingle(),
     supabaseAdmin.from("cc_settings").select("last_sync_at").eq("id", 1).maybeSingle(),
+    supabaseAdmin.from("spend_splits").select("*").order("id").limit(5000),
   ]);
   if (cats.error) throw new Error(`spend tables missing — run sql/spends.sql in Supabase (${cats.error.message})`);
 
@@ -110,6 +129,7 @@ export async function loadSpendData(monthsBack = 7) {
       dir: isIn ? "in" : "out", merchant, ...r,
       mode: modeOf(t), source: "email", excluded: !!f?.excluded, note: f?.note || null, isCardBill,
       isRefund: t.kind === "refund",
+      ...confirmFields(r, isCardBill || isIn), parentKey: null, split: null, total: Math.abs(Number(t.amount)), dateChanged: false,
     });
   }
   for (const m of manual.data || []) {
@@ -126,14 +146,44 @@ export async function loadSpendData(monthsBack = 7) {
       excluded: !!f?.excluded, note: f?.note || m.note || null, isCardBill: false,
       // A credit typed in or imported counts as a refund only when you put it in a spend category.
       isRefund: m.direction === "credit" && !!(f?.category || m.category),
+      ...confirmFields(r, m.direction === "credit"), parentKey: null, split: null, total: Math.abs(Number(m.amount)), dateChanged: false,
     });
   }
-  txns.sort((a, b) => b.at.localeCompare(a.at));
+  // Date fixes: keep the time of day, move the day.
+  for (const t of txns) {
+    const nd = fixBy.get(t.key)?.txn_date;
+    if (nd) {
+      const ist = new Date(+new Date(t.at) + IST_MS);
+      const [y, m, dd] = String(nd).slice(0, 10).split("-").map(Number);
+      ist.setUTCFullYear(y, m - 1, dd);
+      t.at = new Date(+ist - IST_MS).toISOString();
+      t.dateChanged = true;
+    }
+  }
+
+  // Split payments: each part becomes its own row; what isn't split stays put.
+  const splitBy = new Map<string, any[]>();
+  for (const sp of splits.data || []) (splitBy.get(sp.txn_key) || splitBy.set(sp.txn_key, []).get(sp.txn_key)!).push(sp);
+  const out: Txn[] = [];
+  for (const t of txns) {
+    const parts = splitBy.get(t.key);
+    if (!parts?.length) { out.push(t); continue; }
+    const list = parts.map((p) => ({ id: p.id, category: p.category, amount: Math.abs(Number(p.amount)), note: p.note || null, source: p.source }));
+    const used = list.reduce((a, p) => a + p.amount, 0);
+    const rest = Math.round((t.amount - used) * 100) / 100;
+    if (rest > 0.5) out.push({ ...t, amount: rest, split: list, total: t.amount, needsConfirm: false });
+    else out.push({ ...t, amount: 0, split: list, total: t.amount, needsConfirm: false, excluded: true, note: t.note || "fully split" });
+    list.forEach((p) => out.push({
+      ...t, key: `${t.key}#${p.id}`, parentKey: t.key, merchant: t.merchant, amount: p.amount, category: p.category,
+      catSource: "fix", needsConfirm: false, suggested: null, split: null, total: t.amount, note: p.note || (p.source === "bill" ? "from bill" : null),
+    }));
+  }
+  out.sort((a, b) => b.at.localeCompare(a.at));
 
   return {
     categories,
     rules: ruleList,
-    txns,
+    txns: out,
     alertRules: (settings.data?.alert_rules || {}) as Record<string, { on?: boolean; value?: number }>,
     emailAlerts: settings.data?.email_alerts ?? true,
     lastSyncAt: ccSettings.data?.last_sync_at || null,

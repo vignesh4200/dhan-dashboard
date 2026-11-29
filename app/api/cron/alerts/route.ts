@@ -6,6 +6,7 @@ import { getDividendsForSymbols } from "@/lib/nse-dividends";
 import { renderStatCard, renderSummaryCard, inrImg, signImg } from "@/lib/alert-card";
 import { runDividendAutoLog } from "@/lib/dividend-auto-log";
 import { saveUpcomingDividends } from "@/lib/dividend-cache";
+import { runSpendAlerts } from "@/lib/spends/alerts";
 
 // ONE cron job covers every alert type. Run this every 15 min (same cadence
 // as the stock refresh) — it only READS data the other crons have already
@@ -410,6 +411,15 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Spend alerts (Telegram). The Gmail script also calls them right after new
+  // emails land; the dedupe log makes sure each goes out once.
+  let spendAlerts: string[] = [];
+  try {
+    const origin = req.nextUrl.origin;
+    const r = await runSpendAlerts(origin);
+    spendAlerts = r.sent.map((a) => a.key);
+  } catch { /* spend tables missing */ }
+
   // Spends & Credit depend on the Gmail Apps Script. If it stops running, its
   // own alerts stop too — so this independent cron warns, once a day.
   let gmailSyncWarning: string | null = null;
@@ -429,5 +439,5 @@ export async function GET(req: NextRequest) {
     }
   } catch { /* spend tables not created yet */ }
 
-  return NextResponse.json({ ranAt: new Date().toISOString(), istHour, runDailyBlock, totalPortfolio, dividendAutoLogResults, results, gmailSyncWarning });
+  return NextResponse.json({ ranAt: new Date().toISOString(), istHour, runDailyBlock, totalPortfolio, dividendAutoLogResults, results, gmailSyncWarning, spendAlerts });
 }

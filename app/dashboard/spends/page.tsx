@@ -41,7 +41,7 @@ export default function SpendsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = (m = month) =>
+  const load = (m = month): Promise<void> =>
     fetch("/api/spends" + (m ? `?month=${m}` : "")).then(async (r) => {
       if (r.status === 401) { router.push("/login"); return; }
       const j = await r.json();
@@ -105,7 +105,7 @@ export default function SpendsPage() {
 
       {tab === "overview" && <Overview d={d} go={setTab} />}
       {tab === "analytics" && <Analytics d={d} post={post} />}
-      {tab === "transactions" && <Transactions d={d} post={post} busy={busy} />}
+      {tab === "transactions" && <Transactions d={d} post={post} busy={busy} setErr={setErr} reload={() => load()} />}
       {tab === "budgets" && <Budgets d={d} post={post} busy={busy} />}
       {tab === "alerts" && <Alerts d={d} post={post} busy={busy} setErr={setErr} />}
     </div>
@@ -158,7 +158,7 @@ function Overview({ d, go }: { d: any; go: (t: Tab) => void }) {
       <section aria-label="Budget by category" style={card}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10, flexWrap: "wrap", gap: 8 }}>
           <h2 style={h2}>Budget by category</h2>
-          {ov.uncategorised > 0 && <button type="button" onClick={() => go("transactions")} style={{ background: "none", border: 0, color: "var(--gold)", cursor: "pointer", fontSize: 13, minHeight: 44 }}>{ov.uncategorised} need a category →</button>}
+          {ov.uncategorised > 0 && <button type="button" onClick={() => go("transactions")} style={{ background: "none", border: 0, color: "var(--gold)", cursor: "pointer", fontSize: 13, minHeight: 44 }}>{ov.uncategorised} to confirm →</button>}
         </div>
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", minWidth: 680, borderCollapse: "collapse", fontSize: 14 }}>
@@ -345,83 +345,329 @@ function Analytics({ d, post }: { d: any; post: (b: any) => Promise<any> }) {
 }
 
 /* ------------------------------------------------------------ Transactions */
-function Transactions({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; busy: boolean }) {
+function Transactions({ d, post, busy, setErr, reload }: { d: any; post: (b: any) => Promise<any>; busy: boolean; setErr: (s: string | null) => void; reload: () => Promise<void> }) {
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("all");
-  const [showAdd, setShowAdd] = useState(false);
+  const [panel, setPanel] = useState<null | "cash" | "bill">(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [billFor, setBillFor] = useState<string | null>(null);
+  useEffect(() => { if (new URLSearchParams(window.location.search).get("review") === "1") setCat("review"); }, []);
   const catNames: string[] = d.categories.map((c: any) => c.name);
   const colorOf = useMemo(() => Object.fromEntries(d.categories.map((c: any) => [c.name, c.color])), [d.categories]);
+  const toConfirm = d.txns.filter((t: any) => t.needsConfirm && t.dir === "out" && !t.excluded);
   const list = d.txns.filter((t: any) =>
-    (cat === "all" || (cat === "review" ? t.category === UNCAT && t.dir === "out" && !t.excluded : t.category === cat)) &&
+    (cat === "all" || (cat === "review" ? t.needsConfirm && t.dir === "out" && !t.excluded : t.category === cat)) &&
     (!q || t.merchant.toLowerCase().includes(q.toLowerCase())));
-  const review = d.txns.filter((t: any) => t.category === UNCAT && t.dir === "out" && !t.excluded).length;
 
   return (
     <>
-      <section style={{ ...card, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
-        <label style={{ flex: "2 1 220px" }}><span style={{ position: "absolute", left: -9999 }}>Search merchant</span>
+      <section style={{ ...card, padding: 14, display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+        <label style={{ flex: "2 1 200px", minWidth: 0 }}><span style={srOnly}>Search merchant</span>
           <input style={input} placeholder="Search merchant" value={q} onChange={(e) => setQ(e.target.value)} /></label>
-        <label style={{ flex: "1 1 180px" }}><span style={{ position: "absolute", left: -9999 }}>Filter by category</span>
+        <label style={{ flex: "1 1 160px", minWidth: 0 }}><span style={srOnly}>Filter by category</span>
           <select style={input} value={cat} onChange={(e) => setCat(e.target.value)}>
             <option value="all">All categories</option>
-            <option value="review">Needs a category ({review})</option>
+            <option value="review">To confirm ({toConfirm.length})</option>
             {catNames.map((c) => <option key={c} value={c}>{c}</option>)}
           </select></label>
-        <button type="button" style={btnGold} onClick={() => setShowAdd(!showAdd)}>+ Add cash spend</button>
+        <div style={{ display: "flex", gap: 8, flex: "1 1 260px" }}>
+          <button type="button" style={{ ...btnGold, flex: 1 }} onClick={() => { setBillFor(null); setPanel(panel === "bill" ? null : "bill"); }}>Upload bill</button>
+          <button type="button" style={{ ...btn, flex: 1 }} onClick={() => setPanel(panel === "cash" ? null : "cash")}>+ Cash spend</button>
+        </div>
       </section>
 
-      {showAdd && <AddManual cats={catNames} post={post} busy={busy} done={() => setShowAdd(false)} />}
+      {d.backfillPending > 0 && <div style={{ ...muted, fontSize: 13, padding: "0 4px" }}>Fetching {d.backfillPending} older bank emails — they'll appear over the next ~30 minutes.</div>}
 
-      {review > 0 && cat !== "review" && (
+      {panel === "cash" && <AddManual cats={catNames} post={post} busy={busy} done={() => setPanel(null)} />}
+      {panel === "bill" && <BillFlow d={d} txnKey={billFor} setErr={setErr} done={async () => { setPanel(null); setBillFor(null); await reload(); }} />}
+
+      {toConfirm.length > 0 && cat !== "review" && (
         <div style={{ background: "var(--amber-soft)", border: "1px solid rgba(92,200,214,0.35)", borderRadius: 12, padding: "12px 14px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <div style={{ fontSize: 13.5 }}><b>{review} need a category</b><div style={{ ...muted, marginTop: 2 }}>Pick one and tick "always" — that merchant is remembered for good.</div></div>
+          <div style={{ fontSize: 13.5, minWidth: 0 }}><b>{toConfirm.length} spend{toConfirm.length === 1 ? "" : "s"} to confirm</b><div style={{ ...muted, marginTop: 2 }}>New merchants always wait for your OK.</div></div>
           <button type="button" style={{ ...btn, background: "transparent", borderColor: "var(--amber)", color: "var(--amber)", fontWeight: 600 }} onClick={() => setCat("review")}>Review</button>
         </div>
       )}
 
-      <section style={card} aria-label="Transactions">
-        {list.length === 0 && <div style={muted}>No transactions match.</div>}
-        {list.map((t: any) => <TxnRow key={t.key} t={t} cats={catNames} color={colorOf[t.category] || "#5cc8d6"} post={post} busy={busy} />)}
-      </section>
+      {cat === "review" ? <ConfirmList items={toConfirm} cats={catNames} post={post} busy={busy} />
+        : (
+          <section style={{ ...card, padding: "6px 14px" }} aria-label="Transactions">
+            {list.length === 0 && <div style={{ ...muted, padding: "12px 0" }}>No transactions match.</div>}
+            {list.map((t: any) => (
+              <div key={t.key} style={{ borderBottom: "1px solid var(--border)" }}>
+                <TxnLine t={t} color={colorOf[t.category] || "#5cc8d6"} open={open === t.key} onToggle={() => setOpen(open === t.key ? null : t.key)} />
+                {open === t.key && <TxnEditor t={t} cats={catNames} post={post} busy={busy} onBill={() => { setBillFor(t.parentKey || t.key); setPanel("bill"); window.scrollTo({ top: 0, behavior: "smooth" }); }} />}
+              </div>
+            ))}
+          </section>
+        )}
 
       <RulesCard d={d} post={post} busy={busy} />
     </>
   );
 }
+const srOnly: React.CSSProperties = { position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" };
 
-function TxnRow({ t, cats, color, post, busy }: { t: any; cats: string[]; color: string; post: (b: any) => Promise<any>; busy: boolean }) {
-  const [remember, setRemember] = useState(true);
-  const muteRow = t.excluded || t.isCardBill;
+function TxnLine({ t, color, open, onToggle }: { t: any; color: string; open: boolean; onToggle: () => void }) {
+  const faded = t.excluded || t.isCardBill;
+  const tags: string[] = [];
+  if (t.parentKey) tags.push("part of split");
+  else if (t.split) tags.push(`split ${t.split.length + (t.amount > 0 ? 1 : 0)} ways`);
+  if (t.billId) tags.push("bill");
+  if (t.dateChanged) tags.push("date moved");
+  if (t.isCardBill) tags.push("card bill · not a spend");
+  else if (t.excluded) tags.push("excluded");
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "12px 0", borderBottom: "1px solid var(--border)", opacity: muteRow ? 0.55 : 1 }}>
-      <div style={{ minWidth: 0, flex: "1 1 220px" }}>
-        <div style={{ fontSize: 14, fontWeight: 600, overflowWrap: "anywhere" }}>{t.merchant}{t.excluded && <span style={{ ...muted, marginLeft: 8 }}>excluded</span>}{t.isCardBill && <span style={{ ...muted, marginLeft: 8 }}>card bill · not a spend</span>}</div>
-        <div style={{ ...muted, fontSize: 12, marginTop: 2 }}>{fmtDay(t.at)}{t.timeKnown ? ` · ${fmtTime(t.at)}` : ""} · {t.mode}{t.source !== "email" ? ` · ${t.source}` : ""}{t.note ? ` · ${t.note}` : ""}</div>
+    <button type="button" onClick={onToggle} aria-expanded={open}
+      style={{ width: "100%", display: "flex", gap: 10, alignItems: "center", padding: "12px 0", background: "none", border: 0, color: "inherit", textAlign: "left", cursor: "pointer", fontFamily: "inherit", opacity: faded ? 0.55 : 1, minHeight: 56 }}>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ fontSize: 14.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.merchant}</div>
+        <div style={{ ...muted, fontSize: 12, marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {fmtDay(t.at)}{t.timeKnown ? ` · ${fmtTime(t.at)}` : ""} · {t.mode}{tags.length ? ` · ${tags.join(" · ")}` : ""}
+        </div>
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
-        {!t.isCardBill && (<>
-          <span style={dot(color, 0)} />
-          <label><span style={{ position: "absolute", left: -9999 }}>Category for {t.merchant}</span>
-            <select style={{ ...input, width: 170, minHeight: 40, padding: "6px 8px", fontSize: 13, borderColor: t.category === UNCAT ? "var(--amber)" : "var(--border-strong)" }} value={t.category} disabled={busy}
-              onChange={(e) => post({ action: "categorise", key: t.key, merchant: t.merchant, category: e.target.value, remember })}>
-              {t.category === UNCAT && <option value={UNCAT}>Pick a category…</option>}
+      <div style={{ textAlign: "right", flexShrink: 0, maxWidth: "48%" }}>
+        <div style={{ fontSize: 14.5, fontWeight: 600, color: t.dir === "in" ? "var(--gain)" : undefined }}>{t.dir === "in" ? "+" : ""}{inr(t.split && !t.parentKey ? t.total : t.amount)}</div>
+        {!t.isCardBill && (
+          t.needsConfirm
+            ? <div style={{ fontSize: 12, marginTop: 3, color: "var(--amber)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Confirm{t.suggested ? `: ${t.suggested}?` : " category"}</div>
+            : <div style={{ fontSize: 12, marginTop: 3, color: "var(--text-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}><span style={dot(color, 5)} />{t.split && !t.parentKey ? "Split" : t.category}</div>
+        )}
+      </div>
+    </button>
+  );
+}
+
+function TxnEditor({ t, cats, post, busy, onBill }: { t: any; cats: string[]; post: (b: any) => Promise<any>; busy: boolean; onBill: () => void }) {
+  const [category, setCategory] = useState<string>(t.needsConfirm ? (t.suggested || "") : t.category);
+  const [remember, setRemember] = useState(!t.parentKey);
+  const [date, setDate] = useState<string>(new Date(+new Date(t.at) + 330 * 60000).toISOString().slice(0, 10));
+  const [showSplit, setShowSplit] = useState(false);
+  const isPart = !!t.parentKey;
+  const isManual = t.source !== "email";
+  const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "4px 0 16px" }}>
+      {!t.isCardBill && !(t.split && !isPart) && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span style={muted}>{isPart ? "Category of this part" : "Category"}</span>
+          <div style={row}>
+            <select style={{ ...input, flex: "1 1 180px", width: "auto", borderColor: t.needsConfirm ? "var(--amber)" : "var(--border-strong)" }} value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
+              {!category && <option value="">Pick a category…</option>}
               {cats.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select></label>
-          <label style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 4, minHeight: 44 }}>
-            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> always
-          </label>
-        </>)}
-        <div style={{ textAlign: "right", minWidth: 84 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: t.dir === "in" ? "var(--gain)" : undefined }}>{t.dir === "in" ? "+" : ""}{inr(t.amount)}</div>
-          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            {!t.isCardBill && <button type="button" onClick={() => post({ action: "exclude", key: t.key, excluded: !t.excluded })} style={linkBtn}>{t.excluded ? "Include" : "Exclude"}</button>}
-            {t.source !== "email" && <button type="button" onClick={() => post({ action: "deleteManual", key: t.key })} style={{ ...linkBtn, color: "var(--loss)" }}>Delete</button>}
+            </select>
+            <button type="button" style={btnGold} disabled={busy || !category} onClick={() => post({ action: "categorise", key: t.key, merchant: t.merchant, category, remember: remember && !isPart })}>{t.needsConfirm ? "Confirm" : "Save"}</button>
+          </div>
+          {!isPart && <label style={{ ...muted, display: "flex", alignItems: "center", gap: 8, minHeight: 32 }}>
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} style={{ width: 18, height: 18 }} /> Always use this for “{t.merchant}”
+          </label>}
+        </div>
+      )}
+
+      {!isPart && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span style={muted}>Date{t.dateChanged ? " (moved by you)" : ""}</span>
+          <div style={row}>
+            <input type="date" style={{ ...input, flex: "1 1 160px", width: "auto" }} value={date} onChange={(e) => setDate(e.target.value)} aria-label="Transaction date" />
+            <button type="button" style={btn} disabled={busy} onClick={() => post({ action: "setDate", key: t.key, date })}>Move</button>
+            {t.dateChanged && <button type="button" style={btn} disabled={busy} onClick={() => post({ action: "setDate", key: t.key, date: null })}>Reset</button>}
           </div>
         </div>
+      )}
+
+      {!isPart && !t.isCardBill && t.dir === "out" && (
+        showSplit || t.split
+          ? <SplitEditor t={t} cats={cats} post={post} busy={busy} />
+          : null
+      )}
+
+      <div style={row}>
+        {!isPart && !t.isCardBill && t.dir === "out" && !t.split && !showSplit && <button type="button" style={btn} onClick={() => setShowSplit(true)}>Split</button>}
+        {!t.isCardBill && t.dir === "out" && <button type="button" style={btn} onClick={onBill}>{t.billId ? "Replace bill" : "Attach bill"}</button>}
+        {t.billId && <a href={`/api/spends/bills?id=${t.billId}`} target="_blank" rel="noreferrer" style={{ ...btn, display: "inline-flex", alignItems: "center", textDecoration: "none" }}>View bill</a>}
+        {!isPart && !t.isCardBill && !(t.split && t.amount === 0) && <button type="button" style={btn} disabled={busy} onClick={() => post({ action: "exclude", key: t.key, excluded: !t.excluded })}>{t.excluded ? "Include" : "Exclude"}</button>}
+        {isManual && !isPart && <button type="button" style={{ ...btn, color: "var(--loss)" }} disabled={busy} onClick={() => confirm("Delete this entry?") && post({ action: "deleteManual", key: t.key })}>Delete</button>}
       </div>
     </div>
   );
 }
+
+function SplitEditor({ t, cats, post, busy }: { t: any; cats: string[]; post: (b: any) => Promise<any>; busy: boolean }) {
+  const start = t.split?.length ? t.split.map((s: any) => ({ category: s.category, amount: String(s.amount), note: s.note || "" }))
+    : [{ category: t.needsConfirm ? (t.suggested || cats[0]) : t.category, amount: "", note: "" }, { category: cats.find((c) => c !== t.category) || cats[0], amount: "", note: "" }];
+  const [rows, setRows] = useState<any[]>(start);
+  const total = t.total;
+  const used = rows.reduce((a, r) => a + (Number(r.amount) || 0), 0);
+  const rest = Math.round((total - used) * 100) / 100;
+  const set = (i: number, k: string, v: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  return (
+    <div style={{ background: "var(--surface-inset)", border: "1px solid var(--border)", borderRadius: 12, padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13.5, gap: 8, flexWrap: "wrap" }}>
+        <b>Split {inr(total)}</b>
+        <span style={{ color: rest < -0.5 ? "var(--loss)" : "var(--text-muted)" }}>{rest >= 0 ? `${inr(rest)} stays in ${t.category === UNCAT ? "the payment's category" : t.category}` : `${inr(-rest)} too much`}</span>
+      </div>
+      {rows.map((r, i) => (
+        <div key={i} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <select style={{ ...input, flex: "2 1 150px", width: "auto" }} value={r.category} onChange={(e) => set(i, "category", e.target.value)} aria-label={`Category of part ${i + 1}`}>{cats.map((c) => <option key={c}>{c}</option>)}</select>
+          <input style={{ ...input, flex: "1 1 90px", width: "auto" }} inputMode="decimal" placeholder="₹" value={r.amount} onChange={(e) => set(i, "amount", e.target.value.replace(/[^\d.]/g, ""))} aria-label={`Amount of part ${i + 1}`} />
+          <button type="button" style={{ ...linkBtn, color: "var(--loss)", minHeight: 44 }} onClick={() => setRows(rows.filter((_, j) => j !== i))} aria-label={`Remove part ${i + 1}`}>✕</button>
+        </div>
+      ))}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" style={btn} onClick={() => setRows([...rows, { category: cats[0], amount: rest > 0 ? String(rest) : "", note: "" }])}>+ Part</button>
+        <button type="button" style={btnGold} disabled={busy || rest < -0.5} onClick={() => post({ action: "saveSplits", key: t.key, total, splits: rows })}>Save split</button>
+        {t.split && <button type="button" style={btn} disabled={busy} onClick={() => post({ action: "saveSplits", key: t.key, total, splits: [] })}>Remove split</button>}
+      </div>
+    </div>
+  );
+}
+
+function ConfirmList({ items, cats, post, busy }: { items: any[]; cats: string[]; post: (b: any) => Promise<any>; busy: boolean }) {
+  const [pick, setPick] = useState<Record<string, string>>({});
+  const [remember, setRemember] = useState(true);
+  const chosen = (t: any) => pick[t.key] ?? t.suggested ?? "";
+  const ready = items.filter((t) => chosen(t));
+  if (!items.length) return <section style={{ ...card, ...muted, fontSize: 14 }}>All spends are confirmed.</section>;
+  return (
+    <section style={{ ...card, padding: "14px" }} aria-label="Spends to confirm">
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 6 }}>
+        <h2 style={{ ...h2, fontSize: 20 }}>Confirm categories</h2>
+        <button type="button" style={btnGold} disabled={busy || !ready.length}
+          onClick={() => post({ action: "confirmMany", remember, items: ready.map((t) => ({ key: t.key, merchant: t.merchant, category: chosen(t) })) })}>
+          Confirm {ready.length === items.length ? "all" : ready.length}
+        </button>
+      </div>
+      <label style={{ ...muted, display: "flex", alignItems: "center", gap: 8, minHeight: 36 }}>
+        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} style={{ width: 18, height: 18 }} /> Remember for each merchant (won't ask again)
+      </label>
+      {items.map((t) => (
+        <div key={t.key} style={{ padding: "10px 0", borderTop: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.merchant}</div>
+              <div style={{ ...muted, fontSize: 12, marginTop: 2 }}>{fmtDay(t.at)} · {t.mode}</div>
+            </div>
+            <b style={{ fontSize: 14, flexShrink: 0 }}>{inr(t.amount)}</b>
+          </div>
+          <select style={{ ...input, borderColor: chosen(t) ? "var(--border-strong)" : "var(--amber)" }} value={chosen(t)} aria-label={`Category for ${t.merchant}`}
+            onChange={(e) => setPick({ ...pick, [t.key]: e.target.value })}>
+            {!chosen(t) && <option value="">Pick a category…</option>}
+            {cats.map((c) => <option key={c} value={c}>{c}{c === t.suggested ? " (suggested)" : ""}</option>)}
+          </select>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+// Photos are shrunk in the browser (bills stay readable at 1600 px) so uploads stay small.
+async function fileToPayload(f: File): Promise<{ data: string; mime: string; name: string }> {
+  const toB64 = (buf: ArrayBuffer) => { let s = ""; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+  if (f.type.startsWith("image/") && !/heic|heif/i.test(f.type)) {
+    try {
+      const bmp = await createImageBitmap(f);
+      const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height);
+      const blob: Blob = await new Promise((r) => c.toBlob((b) => r(b!), "image/jpeg", 0.82));
+      return { data: toB64(await blob.arrayBuffer()), mime: "image/jpeg", name: f.name };
+    } catch { /* send as is */ }
+  }
+  if (f.size > 4 * 1024 * 1024) throw new Error("File is over 4 MB — take a photo instead, or compress the PDF");
+  return { data: toB64(await f.arrayBuffer()), mime: f.type || "application/pdf", name: f.name };
+}
+
+function BillFlow({ d, txnKey, setErr, done }: { d: any; txnKey: string | null; setErr: (s: string | null) => void; done: () => Promise<void> }) {
+  const cats: string[] = d.categories.map((c: any) => c.name);
+  const [stage, setStage] = useState<"pick" | "reading" | "review" | "saving">("pick");
+  const [bill, setBill] = useState<any>(null);
+  const [items, setItems] = useState<any[]>([]);
+  const [cands, setCands] = useState<any[]>([]);
+  const [target, setTarget] = useState<string>(txnKey || "");
+  const [cashDate, setCashDate] = useState(new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10));
+  const [mode, setMode] = useState("Cash");
+  const forTxn = txnKey ? d.txns.find((t: any) => t.key === txnKey) : null;
+
+  const analyse = async (f: File) => {
+    setErr(null); setStage("reading");
+    try {
+      const p = await fileToPayload(f);
+      const r = await fetch("/api/spends/bills", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "analyse", ...p, txnKey }) });
+      const j = await r.json().catch(() => ({ error: "Upload failed — file may be too large" }));
+      if (!r.ok) throw new Error(j.error || "Couldn't read the bill");
+      setBill(j.bill); setItems(j.bill.items); setCands(j.candidates || []);
+      if (j.bill.date) setCashDate(j.bill.date);
+      setTarget(txnKey || j.candidates?.[0]?.key || "cash");
+      setStage("review");
+    } catch (e: any) { setErr(String(e?.message || e)); setStage("pick"); }
+  };
+  const save = async () => {
+    setStage("saving");
+    const r = await fetch("/api/spends/bills", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "confirm", billId: bill.id, items, txnKey: target && target !== "cash" ? target : null, date: cashDate, mode, merchant: bill.merchant }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setErr(j.error || "Couldn't save"); setStage("review"); return; }
+    await done();
+  };
+  const byCat = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const it of items) m.set(it.category, (m.get(it.category) || 0) + (Number(it.amount) || 0));
+    return [...m].sort((a, b) => b[1] - a[1]);
+  }, [items]);
+  const sum = items.reduce((a, it) => a + (Number(it.amount) || 0), 0);
+  const setIt = (i: number, k: string, v: any) => setItems(items.map((it, j) => (j === i ? { ...it, [k]: v } : it)));
+
+  return (
+    <section style={{ ...raised, padding: 16, display: "flex", flexDirection: "column", gap: 12 }} aria-label="Upload bill">
+      <h2 style={{ ...h2, fontSize: 20 }}>{forTxn ? `Bill for ${forTxn.merchant} · ${inr(forTxn.total)}` : "Upload a bill"}</h2>
+      {stage === "pick" && <>
+        <div style={{ ...muted, fontSize: 13.5, lineHeight: 1.5 }}>Photo or PDF of a supermarket, restaurant, pharmacy or online-order bill. Each item gets a category — you check them before anything is saved.</div>
+        <label style={{ ...btnGold, display: "inline-flex", alignItems: "center", justifyContent: "center", width: "100%", boxSizing: "border-box" }}>
+          Take photo / choose file
+          <input type="file" accept="image/*,application/pdf" style={srOnly} onChange={(e) => { const f = e.target.files?.[0]; if (f) analyse(f); }} />
+        </label>
+      </>}
+      {stage === "reading" && <div style={{ fontSize: 14 }}>Reading the bill… this takes 5–15 seconds.</div>}
+      {(stage === "review" || stage === "saving") && bill && <>
+        <div style={{ ...muted, fontSize: 13 }}>{bill.merchant || "Unknown shop"}{bill.date ? ` · ${fmtDay(bill.date + "T06:30:00Z")}` : ""} · bill total {inr(bill.total ?? sum)}{bill.note ? ` · ${bill.note}` : ""}</div>
+        {items.map((it, i) => (
+          <div key={i} style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", paddingTop: 8, borderTop: "1px solid var(--border)" }}>
+            <input style={{ ...input, flex: "3 1 160px", width: "auto" }} value={it.name} onChange={(e) => setIt(i, "name", e.target.value)} aria-label={`Item ${i + 1} name`} />
+            <input style={{ ...input, flex: "1 1 80px", width: "auto" }} inputMode="decimal" value={it.amount} onChange={(e) => setIt(i, "amount", e.target.value.replace(/[^\d.-]/g, ""))} aria-label={`Item ${i + 1} amount`} />
+            <select style={{ ...input, flex: "2 1 150px", width: "auto" }} value={it.category} onChange={(e) => setIt(i, "category", e.target.value)} aria-label={`Item ${i + 1} category`}>{cats.map((c) => <option key={c}>{c}</option>)}</select>
+            <button type="button" style={{ ...linkBtn, color: "var(--loss)", minHeight: 44 }} onClick={() => setItems(items.filter((_, j) => j !== i))} aria-label={`Remove item ${i + 1}`}>✕</button>
+          </div>
+        ))}
+        <div style={{ background: "var(--surface-inset)", borderRadius: 10, padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+          <b style={{ fontSize: 13.5 }}>By category · {inr(sum)}</b>
+          {byCat.map(([c, v]) => <Line key={c} l={c} v={inr(v)} />)}
+        </div>
+        <fieldset style={{ border: 0, padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+          <legend style={{ ...muted, marginBottom: 6 }}>Which payment was this?</legend>
+          {cands.map((c) => (
+            <label key={c.key} style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13.5, minHeight: 40 }}>
+              <input type="radio" name="billtarget" checked={target === c.key} onChange={() => setTarget(c.key)} style={{ width: 18, height: 18 }} />
+              <span style={{ minWidth: 0 }}>{c.merchant} · {inr(c.amount)} · {fmtDay(c.date + "T06:30:00Z")} · {c.mode}</span>
+            </label>
+          ))}
+          <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13.5, minHeight: 40 }}>
+            <input type="radio" name="billtarget" checked={target === "cash"} onChange={() => setTarget("cash")} style={{ width: 18, height: 18 }} />
+            <span>Not listed — paid by cash / another bank</span>
+          </label>
+          {target === "cash" && <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <input type="date" style={{ ...input, flex: "1 1 150px", width: "auto" }} value={cashDate} onChange={(e) => setCashDate(e.target.value)} aria-label="Bill date" />
+            <select style={{ ...input, flex: "1 1 150px", width: "auto" }} value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Paid by">{["Cash", "UPI (other bank)", "Card (other bank)", "Wallet"].map((m) => <option key={m}>{m}</option>)}</select>
+          </div>}
+        </fieldset>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" style={{ ...btnGold, flex: 1 }} disabled={stage === "saving" || !items.length} onClick={save}>{stage === "saving" ? "Saving…" : "Confirm & save"}</button>
+          <button type="button" style={btn} onClick={async () => { await fetch("/api/spends/bills", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "delete", billId: bill.id }) }); await done(); }}>Discard</button>
+        </div>
+      </>}
+    </section>
+  );
+}
+
 const linkBtn: React.CSSProperties = { background: "none", border: 0, color: "var(--gold)", cursor: "pointer", fontSize: 12, padding: "6px 0", minHeight: 30, fontFamily: "inherit" };
 
 function AddManual({ cats, post, busy, done }: { cats: string[]; post: (b: any) => Promise<any>; busy: boolean; done: () => void }) {
@@ -452,8 +698,8 @@ function RulesCard({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; 
       <h2 style={h2}>Merchant rules</h2>
       <div style={{ ...muted, margin: "6px 0 12px" }}>Rules are saved when you tick "always". A "contains" rule catches every merchant name with that word (e.g. "hotel" → Food &amp; Dining).</div>
       <form style={{ display: "flex", flexWrap: "wrap", gap: 10, marginBottom: 12 }} onSubmit={async (e) => { e.preventDefault(); if (p.trim() && await post({ action: "addRule", pattern: p, category: c, match: "contains" })) setP(""); }}>
-        <label style={{ flex: "2 1 200px" }}><span style={{ position: "absolute", left: -9999 }}>Word in merchant name</span><input style={input} value={p} onChange={(e) => setP(e.target.value)} placeholder="Word in merchant name" /></label>
-        <label style={{ flex: "1 1 160px" }}><span style={{ position: "absolute", left: -9999 }}>Category</span><select style={input} value={c} onChange={(e) => setC(e.target.value)}>{d.categories.map((x: any) => <option key={x.name}>{x.name}</option>)}</select></label>
+        <label style={{ flex: "2 1 200px" }}><span style={srOnly}>Word in merchant name</span><input style={input} value={p} onChange={(e) => setP(e.target.value)} placeholder="Word in merchant name" /></label>
+        <label style={{ flex: "1 1 160px" }}><span style={srOnly}>Category</span><select style={input} value={c} onChange={(e) => setC(e.target.value)}>{d.categories.map((x: any) => <option key={x.name}>{x.name}</option>)}</select></label>
         <button type="submit" style={btn} disabled={busy}>Add "contains" rule</button>
       </form>
       {d.rules.length === 0 && <div style={muted}>No rules yet.</div>}
@@ -504,7 +750,7 @@ function Budgets({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; bu
           </table>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 14 }}>
-          <label style={{ flex: "1 1 200px" }}><span style={{ position: "absolute", left: -9999 }}>New category name</span><input style={input} placeholder="New category, e.g. Kids" value={newName} onChange={(e) => setNewName(e.target.value)} /></label>
+          <label style={{ flex: "1 1 200px" }}><span style={srOnly}>New category name</span><input style={input} placeholder="New category, e.g. Kids" value={newName} onChange={(e) => setNewName(e.target.value)} /></label>
           <button type="button" style={btn} onClick={() => { if (newName.trim()) { setCats([...cats, { name: newName.trim(), color: "#9bb8ff", budget: 0, is_spend: true, sort: 150 }]); setNewName(""); } }}>Add category</button>
           <button type="button" style={btnGold} disabled={busy} onClick={() => post({ action: "saveCategories", categories: cats.map((c, i) => ({ ...c, sort: (i + 1) * 10 })) })}>{busy ? "Saving…" : "Save budgets"}</button>
         </div>

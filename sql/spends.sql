@@ -94,3 +94,51 @@ alter table spend_overrides enable row level security;
 alter table spend_manual enable row level security;
 alter table spend_settings enable row level security;
 alter table spend_alert_log enable row level security;
+
+-- ---- v2 (29 Nov 2026): splits, date fixes, bills, back-fill queue ----------
+
+-- Change a transaction's date (e.g. paid on the 1st for last month's groceries).
+alter table spend_overrides add column if not exists txn_date date;
+
+-- One payment split across categories. Whatever isn't split stays in the
+-- transaction's own category.
+create table if not exists spend_splits (
+  id bigserial primary key,
+  txn_key text not null,                  -- same keys as spend_overrides
+  category text not null,
+  amount numeric not null,
+  note text,
+  source text not null default 'manual',  -- manual | bill
+  bill_id bigint,
+  created_at timestamptz not null default now()
+);
+create index if not exists spend_splits_txn on spend_splits (txn_key);
+
+-- Bill photos / PDFs, read by AI into line items you confirm.
+create table if not exists spend_bills (
+  id bigserial primary key,
+  txn_key text,                           -- the payment it was applied to, once confirmed
+  storage_path text not null,             -- in the private 'bills' bucket
+  mime text,
+  merchant text,
+  bill_date date,
+  total numeric,
+  items jsonb not null default '[]'::jsonb, -- [{ name, amount, category }]
+  status text not null default 'parsed',  -- parsed | confirmed
+  created_at timestamptz not null default now()
+);
+
+-- Older HDFC alert emails to fetch. The Gmail script asks /api/cards/ingest
+-- for ids it should re-send; queued ids ride along until they're posted.
+create table if not exists spend_backfill_queue (
+  message_id text primary key,
+  queued_at timestamptz not null default now(),
+  sent_at timestamptz,
+  done boolean not null default false
+);
+
+alter table spend_splits enable row level security;
+alter table spend_bills enable row level security;
+alter table spend_backfill_queue enable row level security;
+
+insert into storage.buckets (id, name, public) values ('bills', 'bills', false) on conflict (id) do nothing;

@@ -29,9 +29,14 @@ export async function GET(req: NextRequest) {
   const { data: log } = await supabaseAdmin.from("spend_alert_log").select("*").not("dedupe_key", "like", "dismiss:%").order("sent_at", { ascending: false }).limit(15);
 
   const firstEmail = [...d.txns].reverse().find((t) => t.source === "email");
+  const { data: bills } = await supabaseAdmin.from("spend_bills").select("id, txn_key").not("txn_key", "is", null).limit(2000);
+  const billBy = new Map<string, number>((bills || []).map((x: any) => [x.txn_key, x.id]));
+  const { count: backfillPending } = await supabaseAdmin.from("spend_backfill_queue").select("message_id", { count: "exact", head: true }).eq("done", false);
   const txns = d.txns.filter((t) => istDate(t.at).slice(0, 7) === month).map((t) => ({
     key: t.key, at: t.at, timeKnown: t.timeKnown, amount: t.amount, dir: t.dir, merchant: t.merchant,
     category: t.category, catSource: t.catSource, mode: t.mode, source: t.source, excluded: t.excluded, note: t.note, isCardBill: t.isCardBill,
+    needsConfirm: t.needsConfirm, suggested: t.suggested, parentKey: t.parentKey, split: t.split, total: t.total, dateChanged: t.dateChanged,
+    billId: billBy.get(t.parentKey || t.key) || null,
   }));
 
   return NextResponse.json({
@@ -40,6 +45,7 @@ export async function GET(req: NextRequest) {
     prevMonth: shiftMonth(month, -1),
     nextMonth: month < cur ? shiftMonth(month, 1) : null,
     lastSyncAt: d.lastSyncAt,
+    backfillPending: backfillPending || 0,
     firstEmailDate: firstEmail ? istDate(firstEmail.at) : null,
     categories: d.categories,
     rules: d.rules,
@@ -67,6 +73,12 @@ export async function POST(req: NextRequest) {
     // Re-tag one transaction; optionally remember it for the merchant.
     case "categorise": {
       if (!b.key || !b.category) return fail("key and category needed");
+      // A part of a split payment: change that part only.
+      const part = /#(\d+)$/.exec(b.key);
+      if (part) {
+        const { error } = await supabaseAdmin.from("spend_splits").update({ category: b.category }).eq("id", +part[1]);
+        return error ? fail(error.message, 500) : ok();
+      }
       const { error } = await supabaseAdmin.from("spend_overrides").upsert({ txn_key: b.key, category: b.category, updated_at: new Date().toISOString() }, { onConflict: "txn_key" });
       if (error) return fail(error.message, 500);
       if (b.remember && b.merchant) {
@@ -76,6 +88,51 @@ export async function POST(req: NextRequest) {
           // The rule should win over earlier one-off fixes for that merchant.
           await supabaseAdmin.from("spend_overrides").delete().eq("txn_key", b.key);
         }
+      }
+      return ok();
+    }
+    // Confirm many at once: [{ key, merchant, category }], remembered per merchant.
+    case "confirmMany": {
+      const list = Array.isArray(b.items) ? b.items.slice(0, 300) : [];
+      const rules = new Map<string, string>();
+      const fixes: any[] = [];
+      for (const it of list) {
+        if (!it?.key || !it?.category || /#\d+$/.test(it.key)) continue;
+        const pattern = merchantKey(it.merchant);
+        if (b.remember !== false && pattern && pattern !== "unknown") rules.set(pattern, it.category);
+        else fixes.push({ txn_key: it.key, category: it.category, updated_at: new Date().toISOString() });
+      }
+      if (rules.size) {
+        const { error } = await supabaseAdmin.from("spend_rules").upsert([...rules].map(([pattern, category]) => ({ pattern, match: "exact", category })), { onConflict: "pattern" });
+        if (error) return fail(error.message, 500);
+      }
+      if (fixes.length) {
+        const { error } = await supabaseAdmin.from("spend_overrides").upsert(fixes, { onConflict: "txn_key" });
+        if (error) return fail(error.message, 500);
+      }
+      return ok({ confirmed: list.length });
+    }
+    // Move a payment to another date (null puts the bank's date back).
+    case "setDate": {
+      if (!b.key || /#\d+$/.test(b.key)) return fail("key needed");
+      const date = b.date && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? b.date : null;
+      const { error } = await supabaseAdmin.from("spend_overrides").upsert({ txn_key: b.key, txn_date: date, updated_at: new Date().toISOString() }, { onConflict: "txn_key" });
+      return error ? fail(error.message, 500) : ok();
+    }
+    // Replace the split of one payment: [{ category, amount, note }].
+    case "saveSplits": {
+      if (!b.key || /#\d+$/.test(b.key)) return fail("key needed");
+      const parts = (Array.isArray(b.splits) ? b.splits : [])
+        .map((x: any) => ({ category: String(x.category || ""), amount: Math.round(Number(x.amount) * 100) / 100, note: x.note ? String(x.note).slice(0, 120) : null }))
+        .filter((x: any) => x.category && x.amount > 0);
+      const total = Number(b.total) || 0;
+      const sum = parts.reduce((a: number, x: any) => a + x.amount, 0);
+      if (total && sum > total + 0.5) return fail(`Split adds up to ₹${sum.toFixed(0)}, more than the payment (₹${total.toFixed(0)})`);
+      const del = await supabaseAdmin.from("spend_splits").delete().eq("txn_key", b.key);
+      if (del.error) return fail(del.error.message, 500);
+      if (parts.length) {
+        const { error } = await supabaseAdmin.from("spend_splits").insert(parts.map((x: any) => ({ ...x, txn_key: b.key, source: b.source === "bill" ? "bill" : "manual", bill_id: b.billId || null })));
+        if (error) return fail(error.message, 500);
       }
       return ok();
     }
