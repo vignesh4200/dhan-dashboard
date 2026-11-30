@@ -6,6 +6,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isTelegramConfigured, sendTelegramMessage } from "@/lib/telegram";
 import { loadSpendData, type SpendData } from "./data";
 import { buildOverview, detectRecurring, findFlags, istDate, todayIst } from "./summary";
+import { loadBankInputs, runningBalance } from "@/lib/bank/running";
 
 const DAY = 86_400_000;
 const IST = 330 * 60 * 1000;
@@ -28,6 +29,7 @@ export const RULES: RuleDef[] = [
   { id: "priceUp", group: "reminders", name: "Subscription price went up", desc: "A recurring charge is higher than before", on: true },
   { id: "digest", group: "reminders", name: "Daily digest", desc: "Today's total, top categories and tomorrow's dues", on: true, value: 21, unit: ":00 IST" },
   { id: "weekly", group: "reminders", name: "Weekly summary", desc: "Sunday evening: week vs last week and budget status", on: false, value: 20, unit: ":00 IST" },
+  { id: "bankCheck", group: "reminders", name: "Confirm your HDFC balance", desc: "When the running balance goes below zero or hasn't been confirmed for 2 weeks (HDFC doesn't email every credit)", on: true, instant: false },
   { id: "feedStopped", group: "reminders", name: "Email feed stopped", desc: "No bank alert email for this many hours, so spends may be missing", on: true, value: 48, unit: "hours", instant: true },
 ];
 
@@ -124,6 +126,17 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 export async function runSpendAlerts(appUrl: string, opts: { dryRun?: boolean } = {}) {
   const d = await loadSpendData(5);
   const all = computeSpendAlerts(d);
+  // Running bank balance needs a real figure now and then.
+  try {
+    const on = d.alertRules.bankCheck?.on ?? true;
+    const bk = on ? runningBalance(await loadBankInputs()) : null;
+    if (bk?.needsCheck) {
+      const wk = Math.floor(Date.now() / (7 * 86_400_000));
+      all.push({ key: `bankCheck:${wk}${bk.negative ? ":neg" : ""}`, level: "info", instant: false,
+        title: bk.negative ? `HDFC running balance is below zero (${inr(bk.balance)})` : `Confirm your HDFC balance`,
+        body: `Last confirmed ${bk.ageDays} days ago. Open the HDFC app and enter today's balance: ${appUrl}/dashboard/networth` });
+    }
+  } catch { /* bank tables missing */ }
   const hour = new Date(Date.now() + IST).getUTCHours();
   const awake = hour >= 8 && hour < 22;
   const due = all.filter((a) => a.instant || awake);

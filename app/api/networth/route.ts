@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/session";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { buildNetWorth, todayIst } from "@/lib/networth/engine";
+import { loadBankInputs, runningBalance } from "@/lib/bank/running";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -79,6 +80,27 @@ export async function POST(req: NextRequest) {
         milestone: Math.max(100000, num(s.milestone, 1e7)),
         inflation: num(s.inflation, 5),
       }).eq("id", 1));
+    }
+    // Today's HDFC balance from the app: becomes the new starting point, and
+    // records how far the running estimate was off.
+    case "setBankBalance": {
+      const balance = Number(String(b.balance ?? "").replace(/[^\d.-]/g, ""));
+      if (!Number.isFinite(balance)) return fail("Enter the balance shown in the HDFC app");
+      const at = b.at && !isNaN(Date.parse(b.at)) ? new Date(b.at).toISOString() : new Date().toISOString();
+      let estimate: number | null = null;
+      try { estimate = runningBalance(await loadBankInputs())?.balance ?? null; } catch { /* first one */ }
+      return done(supabaseAdmin.from("bank_anchors").insert({ at, balance, source: b.source === "statement" ? "statement" : "manual", estimate_was: estimate, note: b.note ? String(b.note).slice(0, 120) : null }));
+    }
+    case "deleteBankBalance":
+      return done(supabaseAdmin.from("bank_anchors").delete().eq("id", Number(String(b.id).replace("manual:", ""))));
+    // A scheduled auto-debit that doesn't come out of this account.
+    case "toggleBankSkip": {
+      const { data } = await supabaseAdmin.from("nw_settings").select("bank_skip").eq("id", 1).maybeSingle();
+      const cur = new Set<string>((data?.bank_skip as string[]) || []);
+      const k = String(b.key || "");
+      if (!k) return fail("key needed");
+      cur.has(k) ? cur.delete(k) : cur.add(k);
+      return done(supabaseAdmin.from("nw_settings").update({ bank_skip: [...cur] }).eq("id", 1));
     }
     default:
       return fail("unknown action");

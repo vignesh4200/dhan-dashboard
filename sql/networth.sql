@@ -62,3 +62,21 @@ alter table nw_items enable row level security;
 alter table nw_goals enable row level security;
 alter table nw_settings enable row level security;
 alter table nw_snapshots enable row level security;
+
+-- ---- Running bank balance (30 Nov 2026) ------------------------------------
+-- HDFC quotes the balance in only some emails, and doesn't email every credit.
+-- The running balance starts from the latest confirmed figure (an email that
+-- quotes "Avl Bal", or one you type in here), adds/subtracts every alert since,
+-- and subtracts EMIs the Credit page knows are auto-debited without an email.
+create table if not exists bank_anchors (
+  id bigserial primary key,
+  at timestamptz not null,
+  balance numeric not null,
+  source text not null default 'manual',   -- manual | statement
+  estimate_was numeric,                    -- what the running balance said at that moment (shows the drift)
+  note text,
+  created_at timestamptz not null default now()
+);
+alter table bank_anchors enable row level security;
+-- Scheduled debits that don't come out of this account.
+alter table nw_settings add column if not exists bank_skip text[] not null default '{}';

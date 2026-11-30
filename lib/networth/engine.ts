@@ -12,7 +12,8 @@
 // A snapshot is kept per day (nw_snapshots) so changes can be explained; the
 // months before the module existed are rebuilt from combined_snapshots.
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { loadAll, buildBills, buildLoans, currentCycle, lastBankBalance } from "@/lib/cards/summary";
+import { loadAll, buildBills, buildLoans, currentCycle } from "@/lib/cards/summary";
+import { loadBankInputs, runningBalance } from "@/lib/bank/running";
 import { loadSpendData } from "@/lib/spends/data";
 import { buildOverview, shiftMonth } from "@/lib/spends/summary";
 
@@ -77,8 +78,10 @@ async function loadInputs() {
     supabaseAdmin.from("nw_settings").select("*").eq("id", 1).maybeSingle(),
   ]);
   if (items.error) throw new Error(`net worth tables missing — run sql/networth.sql (${items.error.message})`);
+  let bank: ReturnType<typeof runningBalance> = null;
+  try { bank = runningBalance(await loadBankInputs(cc)); } catch { /* bank_anchors missing */ }
   return {
-    cc, combined: combined.data, mf: mf.data || [], gold: gold.data || [],
+    cc, bank, combined: combined.data, mf: mf.data || [], gold: gold.data || [],
     items: items.data || [], goals: goals.data || [],
     settings: settings.data || { target: { equity: 50, debt: 30, gold: 10, cash: 10 }, returns: { cautious: 8, expected: 11, strong: 13 }, milestone: 1e7, inflation: 5 },
   };
@@ -93,10 +96,15 @@ export function buildLines(inp: Inputs, today = todayIst()): Line[] {
   const overrides = new Map<string, any>(inp.items.filter((i: any) => i.linked_key).map((i: any) => [i.linked_key, i]));
   const base = { invested: null, rate: null, emi: null, endDate: null, needsInput: false, stale: false, itemId: null, linkedKey: null } as const;
 
-  // ---- Cash: HDFC savings from the latest bank alert that quotes a balance.
-  const bal = lastBankBalance(inp.cc);
-  if (bal) lines.push({ ...base, key: "bank:hdfc", side: "asset", group: "cash", name: "HDFC savings", value: r0(bal.amount), source: "auto", sourceLabel: "Bank alert email",
-    meta: `balance quoted on ${new Date(+new Date(bal.at) + IST).toISOString().slice(0, 10)}`, asOf: bal.at.slice(0, 10), assetClass: "cash", liquidity: "today" });
+  // ---- Cash: HDFC savings — running balance from the last confirmed figure.
+  const bk = inp.bank;
+  if (bk) {
+    const conf = new Date(+new Date(bk.anchor.at) + IST).toISOString().slice(0, 10);
+    lines.push({ ...base, key: "bank:hdfc", side: "asset", group: "cash", name: "HDFC savings", value: r0(Math.max(0, bk.balance)),
+      source: bk.count ? "estimate" : "auto", sourceLabel: bk.count ? "Running balance" : bk.anchor.source === "email" ? "Bank alert email" : "You",
+      meta: `confirmed ${conf} (${bk.anchor.source === "email" ? "email" : "entered"})${bk.count ? ` · ${bk.count} transaction${bk.count === 1 ? "" : "s"} since` : ""}${bk.negative ? " · below zero — confirm the balance" : ""}`,
+      asOf: today, assetClass: "cash", liquidity: "today", stale: bk.needsCheck });
+  }
 
   // ---- Market: stocks, mutual funds, gold (bars / coins / digital = 999).
   const c = inp.combined;
@@ -346,7 +354,8 @@ export async function buildNetWorth(opts: { rebuildHistory?: boolean } = {}) {
     goals,
     settings: { target, returns: s.returns, monthlySaving: s.monthly_saving, monthlyIncome: s.monthly_income, milestone: Number(s.milestone) || 1e7, inflation: Number(s.inflation) || 5 },
     items: inp.items,
-    stale: lines.filter((l) => l.stale || l.needsInput).map((l) => ({ key: l.key, name: l.name, needsInput: l.needsInput, asOf: l.asOf })),
+    stale: lines.filter((l) => l.stale || l.needsInput).map((l) => ({ key: l.key, name: l.name, needsInput: l.needsInput, asOf: l.key === "bank:hdfc" && inp.bank ? inp.bank.anchor.at : l.asOf })),
+    bank: inp.bank,
   };
 }
 

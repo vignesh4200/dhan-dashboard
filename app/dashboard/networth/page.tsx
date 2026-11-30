@@ -525,6 +525,7 @@ function Manage({ d, post, busy, preset, setPreset, rebuild }: { d: any; post: (
   const itemById = useMemo(() => Object.fromEntries(d.items.map((i: any) => [i.id, i])), [d.items]);
   return (
     <>
+      <BankCard d={d} post={post} busy={busy} />
       <section aria-label="Add" style={{ ...card, display: "flex", flexDirection: "column", gap: 12 }}>
         <h2 style={h2}>Add what the dashboard can't see</h2>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
@@ -570,6 +571,67 @@ function Manage({ d, post, busy, preset, setPreset, rebuild }: { d: any; post: (
         <button type="button" style={{ ...btn, marginTop: 14 }} onClick={rebuild}>Rebuild history</button>
       </section>
     </>
+  );
+}
+
+// HDFC savings: running balance from the last confirmed figure.
+function BankCard({ d, post, busy }: { d: any; post: (b: any) => Promise<any>; busy: boolean }) {
+  const b = d.bank;
+  const [val, setVal] = useState("");
+  const [showAll, setShowAll] = useState(false);
+  if (!b) return (
+    <section style={{ ...card, display: "flex", flexDirection: "column", gap: 10 }} aria-label="HDFC balance">
+      <h2 style={h2}>HDFC savings balance</h2>
+      <div style={muted}>No confirmed balance yet. Enter today's balance from the HDFC app to start the running balance.</div>
+      <BalanceForm val={val} setVal={setVal} busy={busy} onSave={() => post({ action: "setBankBalance", balance: val }).then((j) => j && setVal(""))} />
+    </section>
+  );
+  const fmtAt = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+  const moves = showAll ? b.moves : b.moves.slice(0, 8);
+  return (
+    <section aria-label="HDFC balance" style={{ ...raised, display: "flex", flexDirection: "column", gap: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+        <h2 style={h2}>HDFC savings ••9820</h2>
+        <span style={chip(b.needsCheck ? "var(--amber)" : GOOD, b.needsCheck ? "var(--amber-soft)" : "var(--gain-soft)")}>{b.count ? "Running balance" : "Confirmed"}</span>
+      </div>
+      <div style={{ fontFamily: "var(--font-display)", fontSize: 38, lineHeight: 1, color: b.negative ? BAD : "var(--gold)" }}>{inr(b.balance)}</div>
+      <div style={{ ...muted, fontSize: 13, lineHeight: 1.6 }}>
+        {inr(b.anchor.balance)} confirmed {fmtAt(b.anchor.at)} ({b.anchor.source === "email" ? "quoted in a bank email" : "entered by you"})
+        {b.count ? <><br />+ {inr(b.credits)} credits · − {inr(b.debits)} debits from alert emails{b.scheduled ? <> · − {inr(b.scheduled)} EMIs auto-debited without an email</> : null}</> : null}
+      </div>
+      {b.needsCheck && <div style={{ background: "var(--amber-soft)", borderRadius: 10, padding: "10px 12px", fontSize: 13, lineHeight: 1.5 }}>
+        {b.negative ? "Below zero — some credits weren't emailed by HDFC (NEFTs often aren't). " : `Last confirmed ${b.ageDays} days ago. `}Enter today's balance from the HDFC app to reset it.
+      </div>}
+      <BalanceForm val={val} setVal={setVal} busy={busy} onSave={() => post({ action: "setBankBalance", balance: val }).then((j) => j && setVal(""))} />
+      {b.drift.length > 0 && <div style={{ ...muted, fontSize: 12.5, lineHeight: 1.6 }}>
+        {b.drift.slice(0, 3).map((x: any) => <div key={x.at}>{fmtDay(x.at)}: estimate {inr(x.estimate)}, actual {inr(x.actual)} → {x.gap >= 0 ? "+" : "−"}{inr(Math.abs(x.gap))} not seen in emails</div>)}
+      </div>}
+      {b.count > 0 && <div>
+        <div style={{ ...muted, marginBottom: 4 }}>Since the last confirmed balance</div>
+        {moves.map((m: any) => (
+          <div key={m.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "8px 0", borderTop: "1px solid var(--border)", opacity: m.skipped ? 0.5 : 1 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.label}</div>
+              <div style={{ ...muted, fontSize: 12 }}>{fmtAt(m.at)}{m.kind === "scheduled" ? " · expected" : ""}
+                {m.kind === "scheduled" && <button type="button" onClick={() => post({ action: "toggleBankSkip", key: m.key })} style={{ background: "none", border: 0, color: "var(--gold)", cursor: "pointer", fontSize: 12, marginLeft: 6, padding: "4px 0" }}>{m.skipped ? "Count it" : "Not from this account"}</button>}
+              </div>
+            </div>
+            <b style={{ fontSize: 13.5, color: m.dir === "in" ? GOOD : undefined, flexShrink: 0 }}>{m.dir === "in" ? "+" : "−"}{inr(m.amount)}</b>
+          </div>
+        ))}
+        {b.moves.length > 8 && <button type="button" style={{ ...btn, minHeight: 38, marginTop: 8 }} onClick={() => setShowAll(!showAll)}>{showAll ? "Show fewer" : `Show all ${b.moves.length}`}</button>}
+      </div>}
+    </section>
+  );
+}
+
+function BalanceForm({ val, setVal, busy, onSave }: { val: string; setVal: (v: string) => void; busy: boolean; onSave: () => void }) {
+  return (
+    <form style={{ display: "flex", gap: 8, flexWrap: "wrap" }} onSubmit={(e) => { e.preventDefault(); if (val) onSave(); }}>
+      <label style={{ flex: "1 1 180px" }}><span style={srOnly}>Today's balance in the HDFC app</span>
+        <input style={input} inputMode="decimal" placeholder="Today's balance in the HDFC app (₹)" value={val} onChange={(e) => setVal(e.target.value.replace(/[^\d.]/g, ""))} /></label>
+      <button type="submit" style={btnGold} disabled={busy || !val}>{busy ? "Saving…" : "Confirm balance"}</button>
+    </form>
   );
 }
 
