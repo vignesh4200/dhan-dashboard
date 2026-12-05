@@ -175,7 +175,12 @@ export function buildLoans(d: Awaited<ReturnType<typeof loadAll>>, bills: Bill[]
     if (emi && tenure != null && emisDone != null) {
       const r = c.annual_rate ? Number(c.annual_rate) / 1200 : 0;
       const left = tenure - emisDone;
-      outstanding = r > 0 ? Math.round((emi * (1 - Math.pow(1 + r, -left))) / r) : Math.round(emi * left * 100) / 100;
+      const P = c.principal != null ? Number(c.principal) : 0;
+      if (left <= 0) outstanding = 0;
+      // Known loan amount: roll it forward EMI by EMI (tracks the lender's
+      // schedule better when the first EMI carries broken-period interest).
+      else if (P > 0 && r > 0) outstanding = Math.max(0, Math.round(P * Math.pow(1 + r, emisDone) - (emi * (Math.pow(1 + r, emisDone) - 1)) / r));
+      else outstanding = r > 0 ? Math.round((emi * (1 - Math.pow(1 + r, -left))) / r) : Math.round(emi * left * 100) / 100;
     }
     const mine = bills.filter((b) => b.last4 === c.last4).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
     out.push({
