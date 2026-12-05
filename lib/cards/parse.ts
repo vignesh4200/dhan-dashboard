@@ -145,6 +145,23 @@ export function parseHdfcAlert(rawText: string, receivedAt: string): ParsedTxn |
     };
   }
 
+  // Savings account transfer out (IMPS / NEFT / RTGS) to another account:
+  // "INR 22,500.00 has been debited from your account ending xxxxxxxxxx9820 on
+  // 05-12-26 and credited to the account ending xxxxxxxxxx3199 via IMPS."
+  r = /(?:INR|Rs\.?)\s?([\d,]+(?:\.\d+)?) (?:has been |is )?debited from (?:your )?(?:HDFC Bank )?(?:account|a\/c) (?:ending |no\.? )?(?:in )?[xX*]*(\d{4}) on (\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}) and credited to (?:the )?(?:account|a\/c|beneficiary)(?: ending)? [xX*]*(\d{4})(?: via (IMPS|NEFT|RTGS))?/i.exec(t);
+  if (r) {
+    const d = parseDmy(r[3]);
+    const via = (r[5] || "Transfer").toUpperCase();
+    return {
+      kind: "bank_debit",
+      cardLast4: null,
+      amount: toAmount(r[1])!,
+      merchant: `${via} to a/c ${r[4]}`,
+      txnAt: d ? istIso(d.y, d.m, d.d) : receivedAt,
+      bankBalance: balanceIn(t),
+    };
+  }
+
   // Savings account credit.
   r = /Rs\.?\s?([\d,]+(?:\.\d+)?) has been (?:successfully )?credited to your HDFC Bank account ending (?:in )?(\d{4})/i.exec(t);
   if (r) {
@@ -179,7 +196,7 @@ export function parseHdfcAlert(rawText: string, receivedAt: string): ParsedTxn |
 }
 
 function balanceIn(t: string): number | null {
-  const r = /(?:available|avl\.?) (?:bal(?:ance)?)[^0-9]{0,40}?Rs\.?\s?([\d,]+(?:\.\d+)?)/i.exec(t);
+  const r = /(?:available|avl\.?) (?:bal(?:ance)?)[^0-9]{0,40}?(?:Rs\.?|INR)\s?([\d,]+(?:\.\d+)?)/i.exec(t);
   return r ? toAmount(r[1]) : null;
 }
 
