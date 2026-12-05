@@ -238,6 +238,13 @@ export function currentCycle(d: Awaited<ReturnType<typeof loadAll>>, today = tod
   for (const s of d.statements) if (s.statement_date && !latestStmt.has(s.card_last4)) latestStmt.set(s.card_last4, s.statement_date);
   const active = new Set(d.cards.filter((c: any) => c.kind === "card" && c.status === "active").map((c: any) => c.last4));
   const fallbackStart = new Date(+new Date(today) - 30 * DAY).toISOString().slice(0, 10);
+  // A card with no statement yet (new card): everything since its first
+  // transaction is unbilled, not just the last 30 days.
+  for (const l of active) {
+    if (latestStmt.has(l as string)) continue;
+    const first = d.txns.filter((t: any) => t.card_last4 === l).map((t: any) => t.txn_at.slice(0, 10)).sort()[0];
+    if (first && first < fallbackStart) latestStmt.set(l as string, new Date(+new Date(first) - DAY).toISOString().slice(0, 10));
+  }
   let total = 0;
   const byCat: Record<string, number> = {};
   for (const t of d.txns) {
@@ -251,7 +258,19 @@ export function currentCycle(d: Awaited<ReturnType<typeof loadAll>>, today = tod
     byCat[c] = (byCat[c] || 0) + sign * Number(t.amount);
   }
   const starts = [...active].map((l) => latestStmt.get(l as string) || fallbackStart).sort();
-  return { total, byCat, cycleStart: starts[0] || fallbackStart };
+  const cycleStart = starts[0] || fallbackStart;
+
+  // Payments made since the cycle began that a statement bill didn't absorb
+  // (paying before the statement is generated, or paying more than the bill)
+  // bring down what is still owed on this cycle. `total` stays the spend.
+  const inWindow = d.payments.filter((p: any) => {
+    if (p.card_last4) return active.has(p.card_last4) && p.paid_at.slice(0, 10) > (latestStmt.get(p.card_last4) || fallbackStart);
+    return p.paid_at.slice(0, 10) > cycleStart;
+  }).reduce((s: number, p: any) => s + Number(p.amount), 0);
+  const billPaid = buildBills(d, today).filter((b) => b.kind === "card").reduce((s, b) => s + b.paid, 0);
+  const paidAhead = Math.max(0, inWindow - billPaid);
+  const unbilled = Math.max(0, total - paidAhead);
+  return { total, byCat, cycleStart, paidAhead, unbilled };
 }
 
 export function lastBankBalance(d: Awaited<ReturnType<typeof loadAll>>) {

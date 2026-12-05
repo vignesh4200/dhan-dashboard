@@ -27,7 +27,7 @@ export async function GET() {
   // Utilisation across active cards with a known limit.
   const active = d.cards.filter((c: any) => c.kind === "card" && c.status === "active");
   const limit = active.reduce((s: number, c: any) => s + Number(c.credit_limit || 0), 0);
-  const owed = bills.filter((b) => b.kind === "card").reduce((s, b) => s + b.left, 0) + Math.max(0, cycle.total);
+  const owed = bills.filter((b) => b.kind === "card").reduce((s, b) => s + b.left, 0) + cycle.unbilled;
 
   // Cycle transactions for the interest guard's soonest open card bill.
   const nextCard = bills.find((b) => b.kind === "card" && b.left > 1) || null;

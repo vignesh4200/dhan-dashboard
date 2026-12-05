@@ -525,7 +525,6 @@ function Manage({ d, post, busy, preset, setPreset, rebuild }: { d: any; post: (
   const itemById = useMemo(() => Object.fromEntries(d.items.map((i: any) => [i.id, i])), [d.items]);
   return (
     <>
-      <BankCard d={d} post={post} busy={busy} />
       <section aria-label="Add" style={{ ...card, display: "flex", flexDirection: "column", gap: 12 }}>
         <h2 style={h2}>Add what the dashboard can't see</h2>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
@@ -552,7 +551,7 @@ function Manage({ d, post, busy, preset, setPreset, rebuild }: { d: any; post: (
 
       <section aria-label="Automatic" style={card}>
         <h2 style={h2}>Updated automatically</h2>
-        <div style={{ ...muted, margin: "6px 0 6px" }}>From Holdings, Mutual Funds, Gold, bank alert emails and the Credit page. Loan balances are worked out from their EMI schedule — enter the real balance if you know it.</div>
+        <div style={{ ...muted, margin: "6px 0 6px" }}>From Holdings, Mutual Funds, Gold and the Credit page. Loan balances are worked out from their EMI schedule — enter the real balance if you know it.</div>
         {autoLines.map((l: any) => (
           <div key={l.key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "11px 0", borderBottom: "1px solid var(--border)", flexWrap: "wrap" }}>
             <div style={{ minWidth: 0, flex: "1 1 200px" }}>

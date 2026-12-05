@@ -2,7 +2,6 @@
 // from the rest of the dashboard, the rest typed in on the Net worth page.
 //
 //   Auto lines   stocks (Dhan), mutual funds (Groww), gold (IBJA rate),
-//                HDFC savings (balance quoted in bank alert emails),
 //                card dues and loans (Credit page; loan balances worked out
 //                from their terms unless you enter the real balance).
 //   Manual lines nw_items: EPF, PPF, NPS, property, vehicle, FDs… Values roll
@@ -13,7 +12,7 @@
 // months before the module existed are rebuilt from combined_snapshots.
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { loadAll, buildBills, buildLoans, currentCycle } from "@/lib/cards/summary";
-import { loadBankInputs, runningBalance } from "@/lib/bank/running";
+import type { runningBalance } from "@/lib/bank/running";
 import { loadSpendData } from "@/lib/spends/data";
 import { buildOverview, shiftMonth } from "@/lib/spends/summary";
 
@@ -78,8 +77,8 @@ async function loadInputs() {
     supabaseAdmin.from("nw_settings").select("*").eq("id", 1).maybeSingle(),
   ]);
   if (items.error) throw new Error(`net worth tables missing — run sql/networth.sql (${items.error.message})`);
-  let bank: ReturnType<typeof runningBalance> = null;
-  try { bank = runningBalance(await loadBankInputs(cc)); } catch { /* bank_anchors missing */ }
+  // HDFC savings is left out of net worth by choice (Dec 2026).
+  const bank: ReturnType<typeof runningBalance> = null;
   return {
     cc, bank, combined: combined.data, mf: mf.data || [], gold: gold.data || [],
     items: items.data || [], goals: goals.data || [],
@@ -95,16 +94,6 @@ export function buildLines(inp: Inputs, today = todayIst()): Line[] {
   const lines: Line[] = [];
   const overrides = new Map<string, any>(inp.items.filter((i: any) => i.linked_key).map((i: any) => [i.linked_key, i]));
   const base = { invested: null, rate: null, emi: null, endDate: null, needsInput: false, stale: false, itemId: null, linkedKey: null } as const;
-
-  // ---- Cash: HDFC savings — running balance from the last confirmed figure.
-  const bk = inp.bank;
-  if (bk) {
-    const conf = new Date(+new Date(bk.anchor.at) + IST).toISOString().slice(0, 10);
-    lines.push({ ...base, key: "bank:hdfc", side: "asset", group: "cash", name: "HDFC savings", value: r0(Math.max(0, bk.balance)),
-      source: bk.count ? "estimate" : "auto", sourceLabel: bk.count ? "Running balance" : bk.anchor.source === "email" ? "Bank alert email" : "You",
-      meta: `confirmed ${conf} (${bk.anchor.source === "email" ? "email" : "entered"})${bk.count ? ` · ${bk.count} transaction${bk.count === 1 ? "" : "s"} since` : ""}${bk.negative ? " · below zero — confirm the balance" : ""}`,
-      asOf: today, assetClass: "cash", liquidity: "today", stale: bk.needsCheck });
-  }
 
   // ---- Market: stocks, mutual funds, gold (bars / coins / digital = 999).
   const c = inp.combined;
@@ -129,8 +118,8 @@ export function buildLines(inp: Inputs, today = todayIst()): Line[] {
   const bills = buildBills(inp.cc, today);
   const cardDue = bills.filter((b) => b.kind === "card" && b.left > 1).reduce((s, b) => s + b.left, 0);
   const cyc = currentCycle(inp.cc, today);
-  if (cardDue + cyc.total > 1) lines.push({ ...base, key: "card:all", side: "liability", group: "cards", name: "Credit cards", value: r0(cardDue + Math.max(0, cyc.total)),
-    source: "auto", sourceLabel: "Credit page", meta: `${cardDue > 1 ? `₹${r0(cardDue).toLocaleString("en-IN")} billed · ` : ""}₹${r0(Math.max(0, cyc.total)).toLocaleString("en-IN")} since last statement`,
+  if (cardDue + cyc.unbilled > 1) lines.push({ ...base, key: "card:all", side: "liability", group: "cards", name: "Credit cards", value: r0(cardDue + cyc.unbilled),
+    source: "auto", sourceLabel: "Credit page", meta: `${cardDue > 1 ? `₹${r0(cardDue).toLocaleString("en-IN")} billed · ` : ""}₹${r0(cyc.unbilled).toLocaleString("en-IN")} unbilled${cyc.paidAhead > 1 ? ` (₹${r0(cyc.total).toLocaleString("en-IN")} spent − ₹${r0(cyc.paidAhead).toLocaleString("en-IN")} paid ahead of the bill)` : ""}`,
     asOf: today, assetClass: null, liquidity: "today", rate: 0 });
 
   // ---- Loans & EMI plans from the Credit page.
@@ -210,7 +199,6 @@ async function backfill(inp: Inputs, today: string) {
   const cur = buildLines(inp, today);
   const goldNow = cur.filter((l) => l.key === "mkt:gold" || l.key === "phy:jewellery");
   const goldTotalNow = goldNow.reduce((s, l) => s + l.value, 0) || 1;
-  const balances = inp.cc.txns.filter((t: any) => t.bank_balance != null).map((t: any) => ({ day: new Date(+new Date(t.txn_at) + IST).toISOString().slice(0, 10), v: Number(t.bank_balance) })).sort((a: any, b: any) => a.day.localeCompare(b.day));
   const bills = buildBills(inp.cc, today);
   const out: any[] = [];
   for (const day of days) {
@@ -219,8 +207,6 @@ async function backfill(inp: Inputs, today: string) {
     L.push({ k: "mkt:stocks", v: r0(Number(r.stocks_current) || 0), i: r0(Number(r.stocks_invested) || 0) });
     L.push({ k: "mkt:mf", v: r0(Number(r.mf_current) || 0), i: r0(Number(r.mf_invested) || 0) });
     for (const g of goldNow) L.push({ k: g.key, v: r0((Number(r.gold_current) || 0) * (g.value / goldTotalNow)), i: g.invested != null ? r0((Number(r.gold_invested) || 0) * (g.value / goldTotalNow)) : undefined });
-    const b = [...balances].reverse().find((x) => x.day <= day);
-    if (b) L.push({ k: "bank:hdfc", v: r0(b.v) });
     let liab = 0;
     for (const l of buildLoans(inp.cc, bills, day)) {
       if (l.status !== "active") continue;
@@ -313,7 +299,7 @@ export async function buildNetWorth(opts: { rebuildHistory?: boolean } = {}) {
   const ratios = {
     debtToAssets: t.assets ? (t.liabilities / t.assets) * 100 : null,
     emiToIncome: income ? (emiTotal / income) * 100 : null,
-    emergencyMonths: avgSpend ? cashLike / avgSpend : null,
+    emergencyMonths: avgSpend && cashLike > 0 ? cashLike / avgSpend : null,
     savingsRate: income ? ((income - avgSpend - emiTotal) / income) * 100 : null,
     equityPct, equityTarget: Number(target.equity) || 0,
     expensiveDebt: r0(expensive),
@@ -354,7 +340,7 @@ export async function buildNetWorth(opts: { rebuildHistory?: boolean } = {}) {
     goals,
     settings: { target, returns: s.returns, monthlySaving: s.monthly_saving, monthlyIncome: s.monthly_income, milestone: Number(s.milestone) || 1e7, inflation: Number(s.inflation) || 5 },
     items: inp.items,
-    stale: lines.filter((l) => l.stale || l.needsInput).map((l) => ({ key: l.key, name: l.name, needsInput: l.needsInput, asOf: l.key === "bank:hdfc" && inp.bank ? inp.bank.anchor.at : l.asOf })),
+    stale: lines.filter((l) => l.stale || l.needsInput).map((l) => ({ key: l.key, name: l.name, needsInput: l.needsInput, asOf: l.asOf })),
     bank: inp.bank,
   };
 }
