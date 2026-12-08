@@ -416,6 +416,7 @@ function TxnLine({ t, color, open, onToggle }: { t: any; color: string; open: bo
   if (t.billId) tags.push("bill");
   if (t.dateChanged) tags.push("date moved");
   if (t.isCardBill) tags.push("card bill · not a spend");
+  if (t.source === "credit") tags.push("from Credit page");
   else if (t.excluded) tags.push("excluded");
   return (
     <button type="button" onClick={onToggle} aria-expanded={open}
@@ -444,7 +445,7 @@ function TxnEditor({ t, cats, post, busy, onBill }: { t: any; cats: string[]; po
   const [date, setDate] = useState<string>(new Date(+new Date(t.at) + 330 * 60000).toISOString().slice(0, 10));
   const [showSplit, setShowSplit] = useState(false);
   const isPart = !!t.parentKey;
-  const isManual = t.source !== "email";
+  const isManual = t.source === "manual" || t.source === "axio";
   const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" };
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "4px 0 16px" }}>

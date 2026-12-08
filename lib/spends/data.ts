@@ -1,18 +1,22 @@
 // Spends & Budgets: one list of money-out / money-in rows built from
 //   • cc_transactions — every HDFC alert email (card, UPI, debit card, ATM),
 //   • spend_manual    — cash spends typed in on the page + Axio history,
+//   • cc_payments     — loan / EMI instalments ticked paid on the Credit page
+//                       (auto-debits HDFC often doesn't email), unless a bank
+//                       debit email of the same amount already covers them,
 // with the category resolved as: your fix on that row → your merchant rule →
 // built-in keywords → "Uncategorised" (shown in the review queue).
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
 const DAY = 86_400_000;
 export const UNCAT = "Uncategorised";
+export const EMI_CAT = "EMIs & card bills";
 
 export type Category = { id: number; name: string; color: string; budget: number; is_spend: boolean; sort: number };
 export type Rule = { id: number; pattern: string; match: "exact" | "contains"; category: string };
 
 export type Txn = {
-  key: string;              // 'cc:<gmail id>' | 'm:<external_id>'
+  key: string;              // 'cc:<gmail id>' | 'm:<external_id>' | 'lp:<cc_payments external_id>'
   at: string;               // ISO
   timeKnown: boolean;       // false when only the date was in the email
   amount: number;           // always positive
@@ -21,7 +25,7 @@ export type Txn = {
   category: string;
   catSource: "fix" | "rule" | "auto" | "none";
   mode: string;             // UPI | Credit card ••1234 | Debit card | ATM | Cash | Axio …
-  source: "email" | "manual" | "axio";
+  source: "email" | "manual" | "axio" | "credit";
   excluded: boolean;
   note: string | null;
   isCardBill: boolean;      // card bill paid from the bank (never a spend)
@@ -36,6 +40,8 @@ export type Txn = {
 
 // Built-in keywords, checked in order. Names must match spend_categories.
 const KEYWORDS: [RegExp, string][] = [
+  // Loan / EMI instalments count against the EMI budget.
+  [/snapmint|\bemi\b|\bloan\b|\bnach\b|\bach ?d|\bbajaj fin|dsp fin|groww credit|creditserv/i, EMI_CAT],
   // Wallet top-ups move money, they aren't spends (the spend happens later).
   [/payzapp wallet|wallet (load|top.?up)|paytm wallet|amazon pay (balance|wallet)/i, "Transfers"],
   [/instamart|blinkit|zepto|bigbasket|\bbb ?now\b|bbdaily|d ?mart|avenue supermarts|supermart|supermarket|more retail|ratnadeep|reliance (fresh|smart|retail)|jiomart|kirana|provision|vegetable|fruits|milk|dairy|nandini|namdhari|spar\b|star bazaar/i, "Groceries"],
@@ -98,7 +104,7 @@ const isNoonIst = (iso: string) => new Date(iso).toISOString().slice(11, 19) ===
 
 export async function loadSpendData(monthsBack = 7) {
   const since = new Date(Date.now() - (monthsBack * 31 + 5) * DAY).toISOString();
-  const [cats, rules, fixes, cc, manual, settings, ccSettings, splits, monthBudgets] = await Promise.all([
+  const [cats, rules, fixes, cc, manual, settings, ccSettings, splits, monthBudgets, loanCards, loanPays] = await Promise.all([
     supabaseAdmin.from("spend_categories").select("*").order("sort").order("id"),
     supabaseAdmin.from("spend_rules").select("*").order("id"),
     supabaseAdmin.from("spend_overrides").select("*").limit(5000),
@@ -108,6 +114,8 @@ export async function loadSpendData(monthsBack = 7) {
     supabaseAdmin.from("cc_settings").select("last_sync_at").eq("id", 1).maybeSingle(),
     supabaseAdmin.from("spend_splits").select("*").order("id").limit(5000),
     supabaseAdmin.from("spend_month_budgets").select("month, category, amount").limit(5000),
+    supabaseAdmin.from("cc_cards").select("last4, name, kind").neq("kind", "card"),
+    supabaseAdmin.from("cc_payments").select("*").gte("paid_at", since).order("paid_at", { ascending: false }).limit(2000),
   ]);
   if (cats.error) throw new Error(`spend tables missing — run sql/spends.sql in Supabase (${cats.error.message})`);
 
@@ -130,7 +138,7 @@ export async function loadSpendData(monthsBack = 7) {
     const key = `cc:${t.external_id}`;
     const f = fixBy.get(key);
     const merchant = (t.merchant || (t.kind === "refund" ? "Refund" : "Unknown")).trim();
-    const r = isCardBill ? { category: "EMIs & card bills", catSource: "auto" as const } : resolveCategory(merchant, ruleList, f?.category);
+    const r = isCardBill ? { category: EMI_CAT, catSource: "auto" as const } : resolveCategory(merchant, ruleList, f?.category);
     txns.push({
       key, at: t.txn_at, timeKnown: !isNoonIst(t.txn_at), amount: Math.abs(Number(t.amount)),
       dir: isIn ? "in" : "out", merchant, ...r,
@@ -159,6 +167,35 @@ export async function loadSpendData(monthsBack = 7) {
       ...(String(m.external_id).startsWith("axio:") ? { needsConfirm: false, suggested: r.catSource === "auto" ? r.category : null } : confirmFields(r, m.direction === "credit")), parentKey: null, split: null, total: Math.abs(Number(m.amount)), dateChanged: false,
     });
   }
+  // Loan / EMI instalments ticked paid on the Credit page. HDFC often sends no
+  // email for NACH / standing-instruction debits, so the tick is the record.
+  // When a bank debit email of about the same amount (±₹1) came within 4 days,
+  // that email row is the payment and the tick is skipped (no double count).
+  const loanName = new Map<string, string>((loanCards.data || []).map((c: any) => [c.last4, c.name]));
+  const usedEmail = new Set<string>();
+  for (const p of loanPays.data || []) {
+    if (!p.card_last4 || !loanName.has(p.card_last4)) continue;
+    if (emailFrom && istDay(p.paid_at) < emailFrom) continue;
+    const amt = Math.abs(Number(p.amount));
+    const twin = txns.find((t) => t.source === "email" && t.dir === "out" && !t.isCardBill && !usedEmail.has(t.key)
+      && Math.abs(t.amount - amt) <= 1 && Math.abs(+new Date(t.at) - +new Date(p.paid_at)) <= 4 * DAY);
+    if (twin) {
+      usedEmail.add(twin.key);
+      // The email is the EMI: put it in the EMI budget unless you've categorised it yourself.
+      if (twin.catSource !== "fix" && twin.catSource !== "rule") Object.assign(twin, { category: EMI_CAT, catSource: "auto", needsConfirm: false, suggested: null });
+      continue;
+    }
+    const key = `lp:${p.external_id}`;
+    const f = fixBy.get(key);
+    txns.push({
+      key, at: p.paid_at, timeKnown: !isNoonIst(p.paid_at), amount: amt, dir: "out",
+      merchant: `${loanName.get(p.card_last4)} EMI`, category: f?.category || EMI_CAT, catSource: f?.category ? "fix" : "auto",
+      mode: "Auto-debit", source: "credit", excluded: !!f?.excluded, note: f?.note || "ticked paid on Credit page",
+      isCardBill: false, isRefund: false, needsConfirm: false, suggested: null,
+      parentKey: null, split: null, total: amt, dateChanged: false,
+    });
+  }
+
   // Date fixes: keep the time of day, move the day.
   for (const t of txns) {
     const nd = fixBy.get(t.key)?.txn_date;
