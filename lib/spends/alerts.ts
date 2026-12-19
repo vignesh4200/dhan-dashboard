@@ -3,8 +3,9 @@
 // (spend_alert_log), to Telegram when the dashboard already has it set up,
 // and returned as an email for the script to send from your own inbox.
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { isTelegramConfigured, sendTelegramMessage } from "@/lib/telegram";
-import { loadSpendData, type SpendData } from "./data";
+import { ensureTelegramWebhook, isTelegramConfigured, sendTelegramMessage } from "@/lib/telegram";
+import { sendSpendAsks } from "./telegram-ask";
+import { loadSpendData, type SpendData, type Txn } from "./data";
 import { buildOverview, detectRecurring, findFlags, istDate, todayIst } from "./summary";
 import { loadBankInputs, runningBalance } from "@/lib/bank/running";
 
@@ -37,7 +38,7 @@ export function effectiveRules(saved: Record<string, { on?: boolean; value?: num
   return RULES.map((r) => ({ ...r, on: saved[r.id]?.on ?? r.on, value: saved[r.id]?.value ?? r.value }));
 }
 
-type Out = { key: string; level: "urgent" | "warn" | "info"; title: string; body: string; instant: boolean; ask?: boolean };
+type Out = { key: string; level: "urgent" | "warn" | "info"; title: string; body: string; instant: boolean; ask?: boolean; txn?: Txn };
 
 export function computeSpendAlerts(d: SpendData, nowMs = Date.now()): Out[] {
   const R = Object.fromEntries(effectiveRules(d.alertRules).map((r) => [r.id, r]));
@@ -80,7 +81,7 @@ export function computeSpendAlerts(d: SpendData, nowMs = Date.now()): Out[] {
   // Ask for a category on anything not yet confirmed (merged into one message when sent).
   if (R.askNew.on) for (const t of d.txns) {
     if (t.dir !== "out" || t.excluded || !t.needsConfirm || +new Date(t.at) < nowMs - 2 * DAY) continue;
-    out.push({ key: `ask:${t.key}`, level: "info", instant: true, ask: true, title: `${t.merchant} ${inr(t.amount)}`, body: t.suggested ? `looks like ${t.suggested}` : "no guess — please pick" });
+    out.push({ key: `ask:${t.key}`, level: "info", instant: true, ask: true, txn: t, title: `${t.merchant} ${inr(t.amount)}`, body: t.suggested ? `looks like ${t.suggested}` : "no guess — please pick" });
   }
 
   // Recurring payments due soon, and price rises.
@@ -149,20 +150,37 @@ export async function runSpendAlerts(appUrl: string, opts: { dryRun?: boolean } 
 
   await supabaseAdmin.from("spend_alert_log").upsert(fresh.map((a) => ({ dedupe_key: a.key, title: a.ask ? `Confirm category: ${a.title}` : a.title, body: a.body, level: a.level })), { onConflict: "dedupe_key" });
 
-  // "Confirm the category" asks go out as one message with a link to the review list.
+  // "Confirm the category" asks. Email: one message with a link to the review list.
+  // Telegram: one message per spend with the categories as buttons (lib/spends/telegram-ask.ts).
   const asks = fresh.filter((a) => a.ask);
-  const sendList: Out[] = fresh.filter((a) => !a.ask);
-  if (asks.length) sendList.push({
+  const plain: Out[] = fresh.filter((a) => !a.ask);
+  const askList = (list: Out[], n = list.length): Out => ({
     key: "ask", level: "info", instant: true,
-    title: asks.length === 1 ? `New spend: ${asks[0].title} — which category?` : `${asks.length} new spends need a category`,
-    body: asks.slice(0, 12).map((a) => `• ${a.title} (${a.body})`).join("\n") + (asks.length > 12 ? `\n…and ${asks.length - 12} more` : "") + `\nConfirm: ${appUrl}/dashboard/spends?tab=transactions&review=1`,
+    title: n === 1 ? `New spend: ${list[0].title} — which category?` : `${n} new spends need a category`,
+    body: list.slice(0, 12).map((a) => `• ${a.title} (${a.body})`).join("\n") + (list.length > 12 ? `\n…and ${list.length - 12} more` : "") + `\nConfirm: ${appUrl}/dashboard/spends?tab=transactions&review=1`,
   });
+  const sendList: Out[] = asks.length ? [...plain, askList(asks)] : plain;
 
   const icon = (a: Out) => (a.level === "urgent" ? "🔴" : a.level === "warn" ? "🟠" : "🔵");
   if (isTelegramConfigured()) {
     const { data: users } = await supabaseAdmin.from("users").select("telegram_chat_id").not("telegram_chat_id", "is", null);
-    for (const u of users || []) for (const a of sendList) {
-      try { await sendTelegramMessage({ chatId: u.telegram_chat_id, text: `${icon(a)} <b>${esc(a.title)}</b>\n${esc(a.body)}\n<i>Dhan · Spends</i>` }); } catch { /* email still goes */ }
+    const chatIds: string[] = (users || []).map((u: any) => String(u.telegram_chat_id));
+    let tgList: Out[] = plain;
+    const askTxns = asks.map((a) => a.txn).filter(Boolean) as Txn[];
+    if (askTxns.length && chatIds.length) {
+      try {
+        await ensureTelegramWebhook(appUrl);
+        const left = await sendSpendAsks(askTxns, chatIds, appUrl);
+        const leftKeys = new Set(left.map((t) => t.key));
+        const rest = asks.filter((a) => a.txn && leftKeys.has(a.txn.key));
+        if (rest.length) tgList = [...plain, askList(rest)];
+      } catch {
+        // Buttons failed (table missing, webhook refused…): fall back to the plain list.
+        tgList = sendList;
+      }
+    }
+    for (const chatId of chatIds) for (const a of tgList) {
+      try { await sendTelegramMessage({ chatId, text: `${icon(a)} <b>${esc(a.title)}</b>\n${esc(a.body)}\n<i>Dhan · Spends</i>` }); } catch { /* email still goes */ }
     }
   }
   const emails = !d.emailAlerts ? [] : sendList.map((a) => ({
