@@ -21,6 +21,12 @@ export async function GET(req: NextRequest) {
   if (!viaScript) {
     const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    // Signed in, ?run=1: send what's due now instead of waiting for the Gmail script.
+    if (req.nextUrl.searchParams.get("run") === "1") {
+      const prod = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+      const r = await runSpendAlerts(prod ? `https://${prod}` : req.nextUrl.origin);
+      return NextResponse.json({ sent: r.sent.map((a) => a.key) });
+    }
     const d = await loadSpendData(5);
     return NextResponse.json({ wouldFire: computeSpendAlerts(d) });
   }
